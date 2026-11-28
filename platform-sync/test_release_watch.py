@@ -190,10 +190,34 @@ class Pass(unittest.TestCase):
         w.tick()                      # the failed read did not count as a read
         self.assertIn("v5.1.0-rc.1", w.state["releases"])
 
-    def test_stable_release_is_not_followed(self):
+    def test_stable_release_is_announced_without_replay(self):
+        self.publish("v5.1.1")
+        self.hub = {"dashpay/drive:5.1.1": True, "dashpay/tenderdash:2.0.0-dev.3": True}
+        self.w.tick()
+        self.assertEqual(self.requests(), [])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][0], None)
+        self.assertIn("*Platform v5.1.1* is published", self.sent[0][1])
+        self.assertIn("no from-genesis replay", self.sent[0][1])
+        self.assertEqual(self.rel("v5.1.1")["stage"], "announced")
+        # Not repeated on later ticks, and never supersedes an open prerelease replay.
+        self.w.tick()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_stable_release_does_not_supersede_unstarted_prerelease(self):
+        self.publish("v5.1.0-rc.2")
+        self.w.tick()
         self.publish("v5.1.0")
+        self.hub = {"dashpay/drive:5.1.0-rc.2": True, "dashpay/tenderdash:2.0.0-dev.3": True}
+        self.w.tick()
+        self.assertEqual(self.rel("v5.1.0")["stage"], "announced")
+        self.assertEqual(self.requests(), ["release-5.1.0-rc.2-mainnet.json", "release-5.1.0-rc.2-testnet.json"])
+
+    def test_non_version_tag_is_ignored(self):
+        self.publish("673de9d2bd6e3a833cacbd3b80a9e5baec396496")
         self.w.tick()
         self.assertEqual(self.sent, [])
+        self.assertEqual(self.requests(), [])
 
     def test_release_to_result(self):
         self.publish("v5.1.0-rc.1")

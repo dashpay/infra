@@ -72,7 +72,8 @@ networks:
 
 What it does not do:
 
-- **Stable releases** (`v5.1.0`) are not replayed: change `tag_pattern` for that.
+- **Stable releases** (`v5.1.0`, `v5.1.1`) are announced in Slack (`announce_pattern`)
+  without starting a replay: change `tag_pattern` to replay them too.
 - **Nothing published before its first run** is replayed. To follow one that
   is already out: `release_watch.py add --tag v5.1.0-rc.1`.
 - A release that is still waiting when a newer one of the same `X.Y` line is

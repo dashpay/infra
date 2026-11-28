@@ -41,6 +41,8 @@ DEFAULTS = {
     "repository": "dashpay/platform",
     # Which releases are replayed. Stable releases are not: they were replayed as rc builds.
     "tag_pattern": r"^v\d+\.\d+\.\d+-(dev|rc)\.\d+$",
+    # Stable releases are announced in Slack without starting a replay.
+    "announce_pattern": r"^v\d+\.\d+\.\d+$",
     "workflow": ".github/workflows/release.yml",
     # The jobs of that workflow that build and publish the image a replay needs.
     "image_job": "Release Drive image",
@@ -272,9 +274,18 @@ class Watch:
             self.state["known"] = (self.state["known"] + [tag])[-200:]
             if re.match(self.c["tag_pattern"], tag) and version_key(tag):
                 self.track(tag)
+            elif self.c.get("announce_pattern") and re.match(self.c["announce_pattern"], tag) and version_key(tag):
+                self.announce_only(tag)
             else:
                 ps.log(f"{tag}: published, not a tag this watcher replays")
         return new
+
+    def announce_only(self, tag):
+        rel = {"tag": tag, "version": tag[1:], "stage": "announced", "seenAt": ps.iso(), "requests": {}, "results": {},
+               "url": f"{self.web}/releases/tag/{tag}"}
+        self.state["releases"][tag] = rel
+        self.say(rel, f"*Platform {tag}* is published (<{rel['url']}|release>). Stable release: no from-genesis replay is started.")
+        return rel
 
     def track(self, tag, announce=True):
         rel = {"tag": tag, "version": tag[1:], "stage": "waiting", "seenAt": ps.iso(), "requests": {}, "results": {},
@@ -321,7 +332,7 @@ class Watch:
 
     def supersede(self, rel):
         """A release that has not been requested yet gives way to a newer one of its line."""
-        newer = superseded_by(rel["tag"], [t for t, r in self.state["releases"].items() if r["stage"] != "abandoned"])
+        newer = superseded_by(rel["tag"], [t for t, r in self.state["releases"].items() if r["stage"] not in ("abandoned", "announced")])
         if newer and not rel["requests"]:
             rel["stage"] = "superseded"
             self.say(rel, f"Not replayed: {newer} was published before a replay of this one could start.")
