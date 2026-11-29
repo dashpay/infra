@@ -22,9 +22,8 @@ output "devnet_scaffolding" {
 }
 
 output "operations" {
-  description = "What the environments of dashpay/dash-network-go name in their variables (DASHNET_AWS_ROLE, DASHNET_ARTIFACT_BUCKET, DASHNET_STATE_TABLE)."
+  description = "The operations bucket and the engine's table. Until 2026-11-29 also the two roles that the environments of dashpay/dash-network-go named (removed with those environments)."
   value = {
-    roles  = { for name, role in aws_iam_role.operations : name => role.arn }
     bucket = aws_s3_bucket.operations.bucket
     table  = aws_dynamodb_table.managed_state.name
   }

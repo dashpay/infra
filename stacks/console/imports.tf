@@ -66,20 +66,6 @@ import {
   id = "dash-status-server:status-inventory"
 }
 
-# --- The operations roles
-
-import {
-  for_each = local.operations_roles
-  to       = aws_iam_role.operations[each.key]
-  id       = each.key
-}
-
-import {
-  for_each = local.operations_roles
-  to       = aws_iam_role_policy.operations[each.key]
-  id       = "${each.key}:exact-network-operations"
-}
-
 # --- The operations bucket
 
 import {

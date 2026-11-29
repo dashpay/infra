@@ -12,8 +12,7 @@ hand between February and October 2026 and is adopted here as it runs.
 |---|---|
 | `host.tf` | The status host `status-dashboard` (`i-0089435363e96c711`, `t4g.medium`, `us-west-2c`, Ubuntu 24.04), its one 20 GB disk, the Elastic IP `68.67.122.250` and the security group `status-dashboard` (80 and 443) |
 | `host-role.tf` | The host's role `dash-status-server`, its instance profile and its two policies: `status-agent` (everything the console may do in AWS) and `status-inventory` (what the `/aws` page reads) |
-| `operations-roles.tf` | `dash-status-testnet-operations` and `dash-status-devnet-moutai-operations`, assumed by a GitHub Actions workflow of `dashpay/dash-network-go` |
-| `operations-bucket.tf` | `dash-status-operations-854439639386-usw2`: versioned, AES256, private, TLS only, no expiry |
+| `operations-bucket.tf` | `dash-status-operations-854439639386-usw2`: versioned, AES256, private, TLS only, no expiry. Nothing writes to it any more |
 | `state-table.tf` | The DynamoDB table `dashnet-managed-state`, the engine's record of every network |
 | `devnets.tf` | What devnets are built into: the VPC `dashnet-devnets` (`10.42.0.0/16`), its subnet, internet gateway and route table, the security group `dashnet-devnet-nodes` with its nine rules, and the key pair `dash-status-agent` |
 | `dns.tf` | The record `status.testnet.networks.dash.org` |
@@ -39,8 +38,7 @@ hand between February and October 2026 and is adopted here as it runs.
 - **The key pair `dn-testnet-auth`** the host was launched with. Named, not
   adopted. Who holds its private half was not established.
 - **The zone `networks.dash.org`**: the `dns` stack.
-- **The address pool and the GitHub Actions identity provider**: the
-  `account` stack.
+- **The address pool**: the `account` stack.
 - **The main route table, default security group and default network ACL**
   of `dashnet-devnets`. AWS makes them with the VPC. Nothing uses them.
 - **What runs on the host**: the containers, nginx, the certificate,
@@ -48,12 +46,10 @@ hand between February and October 2026 and is adopted here as it runs.
   `dashpay/status`, run on the host.
 - **`status.dash.org`**, which redirects to the console. `dash.org` is a
   Cloudflare zone.
-- **The variables and environments of `dashpay/dash-network-go`** that name
-  the operations roles and the bucket.
 
 ## Rebuild from nothing
 
-Needs the `account` stack (address pool, identity provider) and the `dns`
+Needs the `account` stack (address pool) and the `dns`
 stack (zone). The host also needs the testnet VPC to exist. If that is gone
 too, change all three lookups in `lookups.tf` before the apply: `aws_vpc.testnet`
 to the replacement VPC, `aws_subnet.testnet_public2` to a public subnet in it,
@@ -175,6 +171,11 @@ has no history, and cannot manage the devnets that were running.
 - **The route table of the devnet subnet is managed whole.** A route added
   by hand disappears on the next apply. Security group rules are separate
   resources: one added by hand stays, unmanaged.
-- **The operations roles and the bucket have not been used since
-  2026-09-28.** The console runs operations from the host now. The Moutai
-  role is a leftover of a devnet destroyed on 2026-10-01.
+- **The operations bucket has not been used since 2026-09-28**, and nothing
+  can write to it now. It was where the console and a GitHub Actions
+  workflow of `dashpay/dash-network-go` exchanged requests and results. The
+  console runs operations from the host. The workflow was removed on
+  2026-11-28 (`dash-network-go` #42); the two roles it assumed
+  (`dash-status-testnet-operations`, `dash-status-devnet-moutai-operations`,
+  both last used on 2026-09-28) and the repository environments
+  `testnet-operations` and `devnet-operations` followed on 2026-11-29.

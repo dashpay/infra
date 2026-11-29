@@ -1,6 +1,10 @@
 # dash-status-operations-854439639386-usw2: where the console and the
-# "Reviewed console operation" workflow exchange a request and its result
-# (operations-roles.tf):
+# "Reviewed console operation" workflow of dashpay/dash-network-go exchanged
+# a request and its result. That workflow was removed on 2026-11-28
+# (dash-network-go #42), and the two roles it assumed
+# (dash-status-testnet-operations, dash-status-devnet-moutai-operations)
+# and the repository environments that named them on 2026-11-29. Nothing
+# can write here any more; the bucket is kept for what it holds:
 #
 #   managed/<network>/requests/<request id>/   input.json, the dashnet
 #                                              binary, known_hosts
