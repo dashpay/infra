@@ -46,11 +46,6 @@ data "aws_vpc_ipam_pool" "owned" {
   }
 }
 
-# The account's GitHub Actions identity provider.
-data "aws_iam_openid_connect_provider" "github" {
-  url = "https://token.actions.githubusercontent.com"
-}
-
 # --- The dns stack's zone ---------------------------------------------------
 
 # This stack owns one record in it (dns.tf). The console itself writes the
