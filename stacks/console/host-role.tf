@@ -389,3 +389,41 @@ resource "aws_iam_role_policy" "status_inventory" {
     ]
   })
 }
+
+# The console's block list (`dashpay/status` #101): the agent denies an outside
+# address at the network ACLs, one entry inbound and one outbound for each
+# address on its list. It may write only to a network ACL that carries the tag
+# `DashStatusBlocklist` = `managed`; which ACLs carry it is decided by whoever
+# tags them, not here and not by the console (the role cannot tag a network
+# ACL). Without the tag on any ACL this policy lets it change nothing. Reading
+# cannot be scoped by tag. This is `deploy/iam/status-blocklist.json` there,
+# narrowed to this account.
+#
+# Read the note at the top of this file first: every container on the status
+# host can reach this role. With this policy that includes the entries of the
+# tagged ACLs.
+resource "aws_iam_role_policy" "status_blocklist" {
+  name = "status-blocklist"
+  role = aws_iam_role.status_server.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "BlockListReadNetworkAcls"
+        Effect   = "Allow"
+        Action   = ["ec2:DescribeNetworkAcls"]
+        Resource = "*"
+      },
+      {
+        Sid      = "BlockListEntriesOnTaggedNetworkAcls"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateNetworkAclEntry", "ec2:DeleteNetworkAclEntry"]
+        Resource = "arn:aws:ec2:*:${local.account_id}:network-acl/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/DashStatusBlocklist" = "managed" }
+        }
+      },
+    ]
+  })
+}
