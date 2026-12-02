@@ -371,6 +371,15 @@ resource "aws_iam_role_policy" "status_inventory" {
         Action   = ["ec2:DescribeInstanceStatus", "cloudwatch:DescribeAlarms"]
         Resource = "*"
       },
+      # Data transfer out against its baseline (`dashpay/status` #100): the
+      # agent reads NetworkOut per instance, by the hour, every 30 minutes.
+      # Billed per metric asked for ($0.01 per 1,000): a few cents a day.
+      {
+        Sid      = "EgressBaselineReadOnly"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:GetMetricData"]
+        Resource = "*"
+      },
       {
         Sid      = "IncidentScalingSemanticsReadOnly"
         Effect   = "Allow"
