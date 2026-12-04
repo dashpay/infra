@@ -42,8 +42,44 @@ resource "aws_vpc_security_group_egress_rule" "mainnet_quorum_recovery_ssh" {
   ip_protocol       = "-1"
 }
 
+# The host's role allows SSM and nothing else (since 2026-12-04). The image
+# already runs the SSM agent (it is Canonical's Ubuntu 22.04), which had no
+# credentials and said so in the console output. With the role, a command
+# can be run on the host without an SSH rule for anybody's address; the
+# rule above names an address nobody has any more.
+resource "aws_iam_role" "mainnet_quorum_recovery" {
+  name        = "mainnet-quorum-ssm"
+  description = "Mainnet quorum list server: SSM access only"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = {
+    Environment = "mainnet"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "mainnet_quorum_recovery_ssm" {
+  role       = aws_iam_role.mainnet_quorum_recovery.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "mainnet_quorum_recovery" {
+  name = "mainnet-quorum-ssm"
+  role = aws_iam_role.mainnet_quorum_recovery.name
+}
+
 resource "aws_instance" "mainnet_quorum_recovery" {
   region = local.region
+
+  # Attached to the running host; that needs no stop.
+  iam_instance_profile = aws_iam_instance_profile.mainnet_quorum_recovery.name
 
   # The image taken of mainnet-quorum-server on 2026-10-05
   # (mainnet-quorum-access-recovery-20261005), owned by this account. It

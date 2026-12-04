@@ -209,8 +209,12 @@ migrated by 23.1.8 and cannot be opened by 22.
   Recovery host: directly, as `ubuntu`, with latte's ed25519 key, and only
   from `153.67.85.166`, the address the earlier agent's host had. If that
   address changes, the rule in `mainnet-recovery-host.tf` has to follow.
+  Since 2026-12-04 the recovery host also takes commands through SSM (role
+  `mainnet-quorum-ssm`), which needs no SSH rule; that is how the
+  infraclaw worker reaches it (`stacks/account/iam-users.tf`).
   The bastion's and the recovery host's public addresses are not Elastic
-  IPs and change on a stop and start.
+  IPs and change on a stop and start. Nothing depends on the recovery
+  host's public address: the load balancer reaches it by its private one.
 - **The CloudFormation stacks.** Terraform holds them with the template in
   `files/quorums-cdn.yaml`. Their parameters are written in
   `modules/quorum-network/cdn.tf` but ignored until someone takes the
