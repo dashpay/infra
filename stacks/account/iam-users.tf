@@ -196,9 +196,28 @@ resource "aws_iam_user_policy" "gitlab_runner_s3_cache" {
 #     in the list so that a host AWS has no capacity to start larger can be
 #     started as it was, not left stopped; making a running host smaller
 #     again is not the worker's, and its rules and its tool
-#     (`insight_recover.py` in the infraclaw knowledge base) say so.
-# No login there, no SSM, no reboot, no terminate, and no other mainnet
-# host. Tested from the worker with dry runs on 2026-12-04.
+#     (`mainnet_host.py` in the infraclaw knowledge base) say so.
+#
+# The same day the owner added the mainnet quorum list server
+# (quorums.mainnet.networks.dash.org; stacks/quorum,
+# mainnet-recovery-host.tf) for "start/stop/debug", and debugging for
+# Insight. So, on those two instances and no others:
+#   - console output, stop and start for the quorum server as well (its
+#     size is not the worker's to change);
+#   - shell commands through SSM (`AWS-RunShellScript`, which runs as root)
+#     on both. That is root on two mainnet hosts that clients depend on:
+#     the worker could make Insight answer wrongly or the quorum server
+#     hand out a wrong list. The owner chose it so that the worker can find
+#     and repair a fault there at night; the worker's rules are what stand
+#     in front of misuse, not this policy.
+#   - reading the result of a command needs `ssm:GetCommandInvocation`,
+#     which cannot be limited to an instance. The worker gets it without
+#     `ssm:ListCommands` and `ssm:ListCommandInvocations`, so it can read
+#     the output of a command whose id it knows, which is its own.
+# No SSH or Instance Connect there, no reboot, no terminate, no tags, no
+# security groups, and no other mainnet host (the quorum list's Core
+# backend and the DNS seeders among them). Tested from the worker on
+# 2026-12-04, with dry runs for everything that would change something.
 data "aws_iam_policy_document" "infraclaw_worker" {
   statement {
     sid = "Look"
@@ -271,16 +290,42 @@ data "aws_iam_policy_document" "infraclaw_worker" {
     }
   }
 
-  # Mainnet Insight (stacks/network-services). If the host is replaced, its
-  # new id goes into the two statements below.
+  # Mainnet Insight (stacks/network-services) and the mainnet quorum list
+  # server (stacks/quorum). If a host is replaced, its new id goes into
+  # every statement below that names the old one.
   statement {
-    sid = "RestartMainnetInsight"
+    sid = "StopAndStartTwoMainnetHosts"
     actions = [
       "ec2:GetConsoleOutput",
       "ec2:StartInstances",
       "ec2:StopInstances",
     ]
-    resources = ["arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6"]
+    resources = [
+      "arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6",
+      "arn:aws:ec2:us-east-1:854439639386:instance/i-03b4a78195dd8b42e",
+    ]
+  }
+
+  # SendCommand is authorised on the document and on the instance: both
+  # have to be in the list.
+  statement {
+    sid     = "RunCommandsOnTwoMainnetHosts"
+    actions = ["ssm:SendCommand"]
+    resources = [
+      "arn:aws:ssm:us-west-2::document/AWS-RunShellScript",
+      "arn:aws:ssm:us-east-1::document/AWS-RunShellScript",
+      "arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6",
+      "arn:aws:ec2:us-east-1:854439639386:instance/i-03b4a78195dd8b42e",
+    ]
+  }
+
+  statement {
+    sid = "ReadCommandResults"
+    actions = [
+      "ssm:DescribeInstanceInformation",
+      "ssm:GetCommandInvocation",
+    ]
+    resources = ["*"]
   }
 
   statement {
