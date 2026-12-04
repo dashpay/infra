@@ -178,6 +178,27 @@ resource "aws_iam_user_policy" "gitlab_runner_s3_cache" {
 #     stand in front of that, not this policy.
 # Mainnet hosts carry `DashNetwork=mainnet-support`, something else or
 # nothing, so the call is refused there. This user cannot write tags.
+#
+# And one repair (since 2026-12-04, the owner's decision): bringing mainnet
+# Insight back when it is down, with more memory if it ran out of memory.
+# On 2026-12-03 a dust-spam attack on mainnet made Core on that host run out
+# of memory; the host hung at 18:11 UTC, the worker saw it within a quarter
+# of an hour and had nothing it could do, and the site stayed down for
+# twelve hours until the owner woke up. The repair is stop, change the
+# instance type, start. So, on that one instance, named by id:
+#   - read its console output (that is where the kernel says it killed a
+#     process for memory), stop it and start it;
+#   - set its instance type, to the ordinary size and the two above it and
+#     to nothing else. `ec2:Attribute/InstanceType` is in the request only
+#     when the call sets the instance type, so every other use of
+#     ModifyInstanceAttribute (termination protection, security groups,
+#     user data, the shutdown behaviour) is refused. The ordinary size is
+#     in the list so that a host AWS has no capacity to start larger can be
+#     started as it was, not left stopped; making a running host smaller
+#     again is not the worker's, and its rules and its tool
+#     (`insight_recover.py` in the infraclaw knowledge base) say so.
+# No login there, no SSM, no reboot, no terminate, and no other mainnet
+# host. Tested from the worker with dry runs on 2026-12-04.
 data "aws_iam_policy_document" "infraclaw_worker" {
   statement {
     sid = "Look"
@@ -249,6 +270,31 @@ data "aws_iam_policy_document" "infraclaw_worker" {
       values   = ["ubuntu"]
     }
   }
+
+  # Mainnet Insight (stacks/network-services). If the host is replaced, its
+  # new id goes into the two statements below.
+  statement {
+    sid = "RestartMainnetInsight"
+    actions = [
+      "ec2:GetConsoleOutput",
+      "ec2:StartInstances",
+      "ec2:StopInstances",
+    ]
+    resources = ["arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6"]
+  }
+
+  statement {
+    sid       = "GiveMainnetInsightMoreMemory"
+    actions   = ["ec2:ModifyInstanceAttribute"]
+    resources = ["arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6"]
+
+    # 8 GB (the ordinary size), 16 and 32 GB.
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:Attribute/InstanceType"
+      values   = ["m7a.large", "m7a.xlarge", "m7a.2xlarge"]
+    }
+  }
 }
 
 # A policy of its own, attached, not an inline one: a user's inline policies
@@ -256,7 +302,9 @@ data "aws_iam_policy_document" "infraclaw_worker" {
 # the status host's statement (2026-11-26; until then it was the inline
 # policy LookAndDevnetLogin).
 resource "aws_iam_policy" "infraclaw_worker" {
-  name        = "infraclaw-worker-look-and-login"
+  name = "infraclaw-worker-look-and-login"
+  # The description cannot be changed without replacing the policy, and the
+  # name says less than the policy does since 2026-12-04 (mainnet Insight).
   description = "The infraclaw bot's worker: describe and list calls, and Instance Connect logins on devnet hosts, testnet hosts and the status console's host"
   policy      = data.aws_iam_policy_document.infraclaw_worker.json
 }
