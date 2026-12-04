@@ -130,7 +130,10 @@ resource "aws_vpc_security_group_egress_rule" "insight" {
 # --- Host -----------------------------------------------------------------
 
 resource "aws_instance" "insight" {
-  ami                    = aws_ami.insight.id
+  ami = aws_ami.insight.id
+
+  # The ordinary size (8 GB), and the size of a host built from here. The
+  # running host may be larger: see ignore_changes below.
   instance_type          = "m7a.large"
   subnet_id              = data.aws_subnet.default[local.insight_zone].id
   vpc_security_group_ids = [aws_security_group.insight.id]
@@ -180,8 +183,15 @@ resource "aws_instance" "insight" {
     # - user_data: read on first boot only, and changing it stops the host;
     # - ephemeral_block_device: a launch-time instruction. The running host
     #   was launched with the image's own /dev/sdf, which is the data volume
-    #   adopted below.
-    ignore_changes = [ami, user_data, ephemeral_block_device]
+    #   adopted below;
+    # - instance_type: the host is given more memory by hand, or by the
+    #   infraclaw worker, when Core runs out of it (first on 2026-12-04,
+    #   m7a.2xlarge during a dust-spam attack on mainnet; the worker's
+    #   permission is in stacks/account/iam-users.tf). Changing the type
+    #   means stopping the host, so an apply must never do that in passing
+    #   to put the ordinary size back. Going back is done by hand, when the
+    #   memory is no longer needed.
+    ignore_changes = [ami, user_data, ephemeral_block_device, instance_type]
   }
 }
 

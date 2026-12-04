@@ -17,7 +17,7 @@ mainnet. One host, one load balancer.
 
 | File | What |
 |---|---|
-| `insight.tf` | The host `insight-mainnet` (`m7a.large`, `us-west-2d`), its role `insight-ssm`, its security group, the 150 GB data volume, the Elastic IP `68.67.122.192`, and the image a new host is built from |
+| `insight.tf` | The host `insight-mainnet` (`m7a.large` ordinarily, `us-west-2d`; Terraform does not hold the running host to that size, because it is enlarged when Core runs out of memory), its role `insight-ssm`, its security group, the 150 GB data volume, the Elastic IP `68.67.122.192`, and the image a new host is built from |
 | `insight-lb.tf` | The load balancer `insight-mainnet`, its listeners (80 and 443), target group, security group and certificate, and the record `insight.dashevo.org` |
 | `files/insight-user-data.yaml` | The host's first-boot instructions |
 
