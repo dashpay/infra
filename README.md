@@ -22,7 +22,7 @@ touching the others.
 | `stacks/quorum/` | The quorum list service for testnet and mainnet (`us-east-1`) | `dash-infra/quorum.tfstate` |
 | `stacks/console/` | The status console's host, roles, table and bucket, and the VPC it builds devnets in | `dash-infra/console.tfstate` |
 | `stacks/web/` | Static sites, `media.dash.org`, the OpenAI proxy behind dashpay.io | `dash-infra/web.tfstate` |
-| `stacks/network-services/` | Mainnet Insight and the DNS seeders | `dash-infra/network-services.tfstate` |
+| `stacks/network-services/` | Mainnet Insight, the DNS seeders and the Platform Explorer hosts | `dash-infra/network-services.tfstate` |
 | `stacks/storage/` | Host backups and the archive of the old `dashevo` account | `dash-infra/storage.tfstate` |
 
 `modules/` holds what more than one resource block would otherwise repeat.

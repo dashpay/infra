@@ -1,8 +1,9 @@
 # network-services
 
-Mainnet Insight and the two DNS seeders. All of it was moved from the old
-`dashevo` account on 2026-11-20 (#19), built by hand and by script, and
-adopted here as it runs.
+Mainnet Insight, the two DNS seeders and the two Platform Explorer hosts.
+Insight and the seeders were moved from the old `dashevo` account on
+2026-11-20 (#19), built by hand and by script, and adopted here as they run.
+The Explorer hosts were built here in December 2026.
 
 Every host is in the account's default VPC and has no SSH. Reach one with
 SSM Session Manager: `aws ssm start-session --target <instance id>`.
@@ -48,8 +49,39 @@ byte for byte what the two running seeders were built with.
 To check a seeder: `dig +short dnsseed.dash.org @68.67.122.246` (testnet:
 `test-dnsseed.dash.org @68.67.122.247`) returns about 25 addresses.
 
+### Platform Explorer
+
+`explorer.tf`: `explorer-testnet` (`t3.large`, 100 GB) and `explorer-mainnet`
+(`t3.xlarge`, 200 GB), their shared role `platform-explorer-host`, the
+security group `platform-explorer` (80 and 443 in), one Elastic IP each, the
+four names under `networks.dash.org`, and the bucket their database dumps are
+copied to.
+
+| Network | Site | API |
+|---|---|---|
+| testnet | `explorer.testnet.networks.dash.org` | `api.explorer.testnet.networks.dash.org` |
+| mainnet | `explorer.mainnet.networks.dash.org` | `api.explorer.mainnet.networks.dash.org` |
+
+Each host (Ubuntu 24.04, x86-64) runs two things:
+
+- a dashmate full node with Platform, as the user `dashmate`. It is not a
+  masternode and accepts no connections;
+- the Explorer, as the compose project `pe` in `/opt/pe-prod`: Postgres, the
+  indexer, the API, the frontend and Caddy. The indexer and the API read the
+  node on the same host through dashmate's Docker network. Caddy holds ports
+  80 and 443 and gets its certificates from Let's Encrypt.
+
+`files/explorer-user-data.sh` is the first-boot script: Docker, the AWS CLI
+and a swap file. The node and the Explorer are set up on the host afterwards.
+
+Until December 2026 these were two DigitalOcean droplets under `dashhq.org`.
+
 ## What is not here
 
+- **The `dashhq.org` names** (`pe.dashhq.org`, `api.pe.dashhq.org`,
+  `testnet.pe.dashhq.org`, `api.testnet.pe.dashhq.org`). The zone is not
+  ours. They must be A records for the Explorer hosts' addresses (output
+  `explorer`); Caddy on the hosts answers for them beside our own names.
 - **The `dash.org` names.** `dash.org` is a Cloudflare zone, changed by
   hand. It must say:
 
