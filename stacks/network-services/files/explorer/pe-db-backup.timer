@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Platform Explorer database dump
+Documentation=file:/usr/local/sbin/pe-db-backup
+
+[Timer]
+OnCalendar=*-*-* 03:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

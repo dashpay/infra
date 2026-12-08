@@ -1,0 +1,10 @@
+[Unit]
+Description=Platform Explorer database dump (pg_dump of the pe stack's indexer database)
+Documentation=file:/usr/local/sbin/pe-db-backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pe-db-backup
+TimeoutStartSec=1h

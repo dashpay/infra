@@ -72,7 +72,28 @@ Each host (Ubuntu 24.04, x86-64) runs two things:
   80 and 443 and gets its certificates from Let's Encrypt.
 
 `files/explorer-user-data.sh` is the first-boot script: Docker, the AWS CLI
-and a swap file. The node and the Explorer are set up on the host afterwards.
+and a swap file. The node and the Explorer are set up on the host afterwards,
+with the files in `files/explorer/`:
+
+| File | What |
+|---|---|
+| `node-setup.sh` | Installs dashmate from the release's package and configures and starts the full node. dashmate's own `setup` is an interactive wizard; this does the same with `dashmate config set` |
+| `docker-compose.yml`, `Caddyfile` | The Explorer, the same on both hosts |
+| `env.testnet`, `env.mainnet` | What differs between the networks: names, ports, the epoch length |
+| `pe-db-backup`, `pe-db-backup.service`, `pe-db-backup.timer`, `pe-db-restore-test` | The nightly dump of the Explorer's database (03:40 UTC), kept on the host and copied to the bucket, and a test that restores a dump into a throwaway container |
+| `install.sh` | Puts all of the above in place on a host. It starts and restarts nothing |
+
+Each site answers on two names with no redirect between them: ours and the
+`dashhq.org` one (`SITE_HOSTS` and `API_HOSTS` in the env files).
+
+The Explorer's images are local tags on the host (`pe-api:local`,
+`pe-indexer:local`, `pe-frontend:<network>-prod`), not registry images. Where
+they come from, and how the Explorer is updated with a network upgrade, is in
+the operators' runbook, not here.
+
+Two secrets exist on each host and nowhere else: the database password and
+the Explorer's Core RPC password, in `/opt/pe-prod/.secrets` (root only),
+made by `node-setup.sh`.
 
 Until December 2026 these were two DigitalOcean droplets under `dashhq.org`.
 
@@ -134,6 +155,32 @@ The address stays, so nothing at Cloudflare changes.
 What would be lost: nothing, as long as the two addresses are kept. If an
 Elastic IP itself is released, Terraform allocates another from the pool and
 the A record at Cloudflare has to be changed to it.
+
+### Platform Explorer
+
+Terraform recreates the host, its address association and the names. Then,
+through SSM, as root:
+
+1. Copy `files/explorer/` to the host (the bucket's `transfer/` prefix is
+   there for that: the host's role reads it).
+2. `node-setup.sh <network>`. The node syncs from the network: Core first,
+   then Platform from its first block.
+3. `install.sh <network>`.
+4. Load the three images, restore the newest dump from
+   `s3://dash-platform-explorer-backups-854439639386/dumps/<network>/` into
+   Postgres (`cd /opt/pe-prod && docker compose up -d postgres`, then
+   `pg_restore`), and start the rest once the node is at the tip:
+   `docker compose up -d`.
+
+What would be lost with a host: nothing that cannot be had again. The chain
+comes from the network, the database from the dump (or, slowly, from the
+indexer reading the chain from the first block), the certificates from Let's
+Encrypt. The images are the exception: they exist on the hosts only. If both
+hosts are lost, the API and the indexer have to be built again from
+`pshenmic/platform-explorer`, and the frontend from that plus the local
+patch.
+
+The addresses stay (`prevent_destroy`), so nothing in `dashhq.org` changes.
 
 ### Insight
 
