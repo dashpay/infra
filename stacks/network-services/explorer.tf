@@ -13,24 +13,47 @@
 # addresses must not change.
 #
 # There is no SSH: use SSM Session Manager.
+#
+# IPv6: each host has one IPv6 address beside its Elastic IP. There is no
+# Elastic IP for IPv6. An address belongs to the host's network interface
+# and stays through a stop and a start; `ipv6` below is what gives the same
+# address to a host that is rebuilt.
 
 locals {
   # zone: the two hosts are in different zones on purpose.
   # disk: the node's chain data, the database, its dumps and the images.
   # Read on the droplets on 2026-12-08: 40 GB used on testnet, 82 GB on
   # mainnet, of which Core's chain is 6.5 GB and 59 GB.
+  # ipv6: the host's IPv6 address, written here once AWS has chosen it.
+  # While it is null the host is given one address from its subnet and no
+  # AAAA record is published. The address cannot be chosen here beforehand:
+  # the provider replaces a running instance whose `ipv6_addresses` is
+  # changed, and only adds one in place through `ipv6_address_count`. Read
+  # the address from the output `explorer` after that apply, check that the
+  # host answers on it, and write it here: the plan must then show the two
+  # AAAA records of that network and no change to the instance. Never
+  # change an address that is written here: that replaces the host.
   explorers = {
     testnet = {
       zone          = "us-west-2a"
       instance_type = "t3.large"
       disk          = 100
+      ipv6          = null
     }
     mainnet = {
       zone          = "us-west-2b"
       instance_type = "t3.xlarge"
       disk          = 200
+      ipv6          = null
     }
   }
+
+  # explorer.<network>.networks.dash.org is the site,
+  # api.explorer.<network>.networks.dash.org its API.
+  explorer_names = merge(
+    { for network, _ in local.explorers : "explorer.${network}" => network },
+    { for network, _ in local.explorers : "api.explorer.${network}" => network },
+  )
 
   explorer_tags = {
     Project = "platform-explorer"
@@ -210,6 +233,42 @@ resource "aws_vpc_security_group_egress_rule" "explorer" {
   ip_protocol       = "-1"
 }
 
+# The same four rules for IPv6. The egress rule is not optional: a host
+# with an IPv6 address prefers it for its own connections (packages,
+# images, SSM), and without the rule those hang until they fall back.
+resource "aws_vpc_security_group_ingress_rule" "explorer_http_ipv6" {
+  security_group_id = aws_security_group.explorer.id
+  description       = "HTTP"
+  cidr_ipv6         = "::/0"
+  ip_protocol       = "tcp"
+  from_port         = 80
+  to_port           = 80
+}
+
+resource "aws_vpc_security_group_ingress_rule" "explorer_https_ipv6" {
+  security_group_id = aws_security_group.explorer.id
+  description       = "HTTPS"
+  cidr_ipv6         = "::/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+}
+
+resource "aws_vpc_security_group_ingress_rule" "explorer_http3_ipv6" {
+  security_group_id = aws_security_group.explorer.id
+  description       = "HTTP/3"
+  cidr_ipv6         = "::/0"
+  ip_protocol       = "udp"
+  from_port         = 443
+  to_port           = 443
+}
+
+resource "aws_vpc_security_group_egress_rule" "explorer_ipv6" {
+  security_group_id = aws_security_group.explorer.id
+  cidr_ipv6         = "::/0"
+  ip_protocol       = "-1"
+}
+
 # --- One host per network --------------------------------------------------
 
 resource "aws_instance" "explorer" {
@@ -220,6 +279,11 @@ resource "aws_instance" "explorer" {
   subnet_id              = data.aws_subnet.default[each.value.zone].id
   vpc_security_group_ids = [aws_security_group.explorer.id]
   iam_instance_profile   = aws_iam_instance_profile.explorer.name
+
+  # One IPv6 address: AWS's choice until it is written into
+  # `local.explorers`, that one from then on (see there).
+  ipv6_address_count = each.value.ipv6 == null ? 1 : null
+  ipv6_addresses     = each.value.ipv6 == null ? null : [each.value.ipv6]
 
   disable_api_termination = true
 
@@ -250,6 +314,21 @@ resource "aws_instance" "explorer" {
     # stops the host and changes nothing on it.
     ignore_changes = [ami, user_data]
   }
+
+  # The subnet must have its /64 before a host can be given an address
+  # from it. `subnet_id` stays the looked-up id on purpose: the adopted
+  # subnet is the same one, and its id here could show as unknown in a
+  # plan, which would read as a new host.
+  #
+  # The rest is the path the address needs: the route, the network ACL's
+  # rules and the group's egress rule. A host starts to use an address the
+  # moment it holds one, so the address comes last.
+  depends_on = [
+    aws_default_subnet.ipv6,
+    aws_route.default_ipv6,
+    aws_network_acl_rule.default_ipv6,
+    aws_vpc_security_group_egress_rule.explorer_ipv6,
+  ]
 }
 
 resource "aws_eip" "explorer" {
@@ -275,13 +354,8 @@ resource "aws_eip_association" "explorer" {
 
 # --- Names -----------------------------------------------------------------
 
-# explorer.<network>.networks.dash.org is the site,
-# api.explorer.<network>.networks.dash.org its API.
 resource "aws_route53_record" "explorer" {
-  for_each = merge(
-    { for network, _ in local.explorers : "explorer.${network}" => network },
-    { for network, _ in local.explorers : "api.explorer.${network}" => network },
-  )
+  for_each = local.explorer_names
 
   zone_id = data.aws_route53_zone.networks.zone_id
   name    = "${each.key}.networks.dash.org"
@@ -290,12 +364,30 @@ resource "aws_route53_record" "explorer" {
   records = [aws_eip.explorer[each.value].public_ip]
 }
 
+# Published for a network only once its host's address is written into
+# `local.explorers`, that is, after somebody saw the host answer on it.
+# Let's Encrypt validates over IPv6 when a name has an AAAA record, so a
+# record for an address that does not answer puts the certificate at risk.
+resource "aws_route53_record" "explorer_ipv6" {
+  for_each = {
+    for name, network in local.explorer_names : name => network
+    if local.explorers[network].ipv6 != null
+  }
+
+  zone_id = data.aws_route53_zone.networks.zone_id
+  name    = "${each.key}.networks.dash.org"
+  type    = "AAAA"
+  ttl     = 300
+  records = [local.explorers[each.value].ipv6]
+}
+
 output "explorer" {
-  description = "The Platform Explorer hosts. The dashhq.org names must be A records for public_ip."
+  description = "The Platform Explorer hosts. The dashhq.org names must be A records for public_ip and, once the address is written into local.explorers, AAAA records for ipv6."
   value = {
     for network, host in aws_instance.explorer : network => {
       instance_id = host.id
       public_ip   = aws_eip.explorer[network].public_ip
+      ipv6        = one(host.ipv6_addresses)
       site        = "https://explorer.${network}.networks.dash.org"
       api         = "https://api.explorer.${network}.networks.dash.org"
     }
