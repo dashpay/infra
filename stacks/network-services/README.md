@@ -1,6 +1,7 @@
 # network-services
 
-Mainnet Insight, the two DNS seeders and the two Platform Explorer hosts.
+Mainnet Insight, the two DNS seeders, the two Platform Explorer hosts and
+the Hyphen testnet host.
 Insight and the seeders were moved from the old `dashevo` account on
 2026-11-20 (#19), built by hand and by script, and adopted here as they run.
 The Explorer hosts were built here in December 2026.
@@ -149,6 +150,24 @@ the Explorer's Core RPC password, in `/opt/pe-prod/.secrets` (root only),
 made by `node-setup.sh`.
 
 Until December 2026 these were two DigitalOcean droplets under `dashhq.org`.
+
+### Hyphen
+
+`hyphen.tf`: `hyphen-testnet` (`m7a.large`, 100 GB), its role `hyphen-host`
+(SSM only), the security group `hyphen` (80 and 443 in), one Elastic IP and
+the name `hyphen.testnet.networks.dash.org`.
+
+Hyphen (`dashpay/hyphen`) is the block explorer that is to replace Insight.
+The host runs that repository's Docker Compose deployment kit from a
+checkout in `/opt/hyphen`: a Core node with `txindex`, PostgreSQL, `hyphend`,
+the web UI and the kit's proxy, which gets its certificate from Let's
+Encrypt. `hyphend` serves Hyphen's own API under `/api/v1` and its
+Insight-compatible API under `/insight-api` and `/socket.io`.
+
+The testnet host is a test bench: it exists to compare the
+Insight-compatible API with Insight itself. Nothing on it is unique. It has
+no termination protection, and the chain and the index are rebuilt from the
+network.
 
 ## What is not here
 
