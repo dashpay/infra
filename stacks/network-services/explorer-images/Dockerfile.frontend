@@ -1,0 +1,33 @@
+# The Explorer's frontend. Upstream's packages/frontend/Dockerfile with two
+# differences: the dependencies come from our lock file (upstream has none,
+# so every build of theirs resolves afresh), and no install scripts run.
+# Context: packages/frontend, with our .env, .npmrc and package-lock.json
+# put there by build.sh.
+#
+# NEXT_PUBLIC_API_URL and NEXT_PUBLIC_BASE_URL are fixed into the bundle,
+# which is why each network has its own image. The site does not look at
+# the name it is served under.
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE} AS build
+WORKDIR /app
+
+COPY package.json package-lock.json .npmrc /app/
+RUN npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+
+COPY . /app
+
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_BASE_URL
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_BASE_URL=$NEXT_PUBLIC_BASE_URL
+ENV NEXT_TELEMETRY_DISABLED=1
+
+RUN npm run build && rm -rf .next/cache
+
+FROM ${NODE_IMAGE} AS frontend
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=build /app /app
+EXPOSE 3000
+CMD ["npx", "next", "start", "--port", "3000"]
