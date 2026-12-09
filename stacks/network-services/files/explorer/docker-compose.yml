@@ -1,0 +1,108 @@
+# The Platform Explorer beside a dashmate full node. Installed as
+# /opt/pe-prod/docker-compose.yml; the same file on both hosts. Everything
+# that differs between testnet and mainnet is in /opt/pe-prod/.env (see
+# env.testnet and env.mainnet beside this file, and install.sh).
+#
+# The indexer and the API are on dashmate's Docker network and reach the
+# node's services by name: core, drive_tenderdash, rs_dapi, gateway.
+#
+# Images are local tags, set on the host:
+#   pe-api:local, pe-indexer:local, pe-frontend:<network>-prod
+# The image before a change is kept as :local-prev (frontend: -prod-prev).
+name: pe
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: indexer
+      POSTGRES_USER: indexer
+      POSTGRES_PASSWORD: ${POSTGRES_PASS}
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS}", "-c", "max_connections=100", "-c", "effective_cache_size=${PG_EFFECTIVE_CACHE}", "-c", "work_mem=16MB"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [pe]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U indexer -d indexer"]
+      interval: 5s
+      retries: 20
+
+  indexer:
+    image: pe-indexer:local
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: indexer
+      POSTGRES_USER: indexer
+      POSTGRES_PASS: ${POSTGRES_PASS}
+      TENDERDASH_URL: http://drive_tenderdash:${TD_RPC_PORT}
+      CORE_RPC_HOST: core
+      CORE_RPC_PORT: "${CORE_RPC_PORT}"
+      CORE_RPC_USER: ${CORE_RPC_USER}
+      CORE_RPC_PASSWORD: ${CORE_RPC_PASSWORD}
+      DAPI_URL: http://rs_dapi:3010
+      PLATFORM_EXPLORER_DATA_CONTRACT_IDENTIFIER: ${PE_CONTRACT_ID}
+    networks: [pe, dashmate]
+
+  api:
+    image: pe-api:local
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: indexer
+      POSTGRES_USER: indexer
+      POSTGRES_PASS: ${POSTGRES_PASS}
+      TENDERDASH_URL: http://drive_tenderdash:${TD_RPC_PORT}
+      DASHCORE_HOST: core
+      DASHCORE_PORT: "${CORE_RPC_PORT}"
+      DASHCORE_USER: ${CORE_RPC_USER}
+      DASHCORE_PASS: ${CORE_RPC_PASSWORD}
+      DAPI_URL: http://gateway:10000
+      NETWORK: ${NETWORK}
+      # An epoch's length in milliseconds. The API only uses it to compute
+      # when an epoch ends.
+      EPOCH_CHANGE_TIME: "${EPOCH_CHANGE_TIME}"
+      TCP_CONNECT_TIMEOUT: "400"
+      # Postgres cancels a statement of the API after 10 s. Set on the API's
+      # connections only: the indexer and the dump job use the same role.
+      PGOPTIONS: "-c statement_timeout=10000"
+    networks: [pe, dashmate]
+
+  frontend:
+    image: pe-frontend:${NETWORK}-prod
+    restart: unless-stopped
+    networks: [pe]
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on: [api, frontend]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_HOSTS: ${SITE_HOSTS}
+      API_HOSTS: ${API_HOSTS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [pe]
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  pe: {}
+  dashmate:
+    external: true
+    name: ${DASHMATE_NETWORK}

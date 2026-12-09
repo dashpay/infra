@@ -1,0 +1,74 @@
+#!/bin/bash
+# pe-db-restore-test: prove that a dump made by pe-db-backup restores.
+#
+# Restores the dump into a throwaway postgres container (same image as the live one,
+# no network, its own anonymous volume) and compares it with the live database.
+# The live database is only read, in read-only transactions; nothing is restored into it.
+# The throwaway container and its volume are removed at the end, whatever happens.
+#
+#   sudo /usr/local/sbin/pe-db-restore-test                # newest dump
+#   sudo /usr/local/sbin/pe-db-restore-test /var/backups/pe-db/indexer-<time>.dump
+#
+# Passes when: pg_restore finishes without an error, the restored database has the same
+# tables and the same number of applied migrations as the live one, and its newest
+# block is not above the live one and not empty.
+#
+# Added 2026-11-27 by infraclaw (requested by Pasta through Dob, #infra-claw).
+set -euo pipefail
+
+DIR=/var/backups/pe-db
+DB=indexer
+DBUSER=indexer
+
+log() { echo "pe-db-restore-test: $*"; }
+die() { log "FAILED: $*" >&2; exit 1; }
+
+DUMP=${1:-$(find "$DIR" -maxdepth 1 -type f -name 'indexer-*.dump' | sort | tail -1)}
+[ -n "$DUMP" ] && [ -f "$DUMP" ] || die "no dump file"
+
+LIVE=$(docker ps -q --filter label=com.docker.compose.project=pe --filter label=com.docker.compose.service=postgres)
+[ -n "$LIVE" ] || die "no running postgres container of compose project pe"
+IMG=$(docker inspect -f '{{.Image}}' "$LIVE")
+
+NAME="pe-restore-test-$(date -u +%Y%m%dT%H%M%SZ)"
+trap 'docker rm -fv "$NAME" >/dev/null 2>&1 || true' EXIT
+
+log "dump $DUMP ($(stat -c %s "$DUMP") bytes, written $(date -u -r "$DUMP" +%FT%TZ))"
+docker run -d --name "$NAME" --network none --memory 1g --cpus 1 \
+  -e POSTGRES_USER="$DBUSER" -e POSTGRES_DB="$DB" -e POSTGRES_HOST_AUTH_METHOD=trust \
+  "$IMG" >/dev/null
+log "throwaway container $NAME (image $(docker inspect -f '{{.Config.Image}}' "$LIVE"), network none)"
+
+for i in $(seq 1 90); do
+  if docker logs "$NAME" 2>&1 | grep -q 'PostgreSQL init process complete' \
+     && docker exec "$NAME" pg_isready -q -U "$DBUSER" -d "$DB"; then break; fi
+  [ "$i" = 90 ] && die "the throwaway postgres did not come up"
+  sleep 1
+done
+
+T0=$(date +%s)
+docker exec -i "$NAME" pg_restore -U "$DBUSER" -d "$DB" --exit-on-error < "$DUMP" || die "pg_restore reported an error"
+log "pg_restore finished without error in $(( $(date +%s) - T0 ))s"
+
+R="docker exec $NAME psql -U $DBUSER -d $DB -At -v ON_ERROR_STOP=1"
+L="docker exec -e PGOPTIONS=-cdefault_transaction_read_only=on $LIVE psql -U $DBUSER -d $DB -At -v ON_ERROR_STOP=1"
+TABLES_SQL="select table_name from information_schema.tables where table_schema='public' order by 1"
+
+RT=$($R -c "$TABLES_SQL"); LT=$($L -c "$TABLES_SQL")
+[ "$RT" = "$LT" ] || die "table list differs from live: $(diff <(echo "$LT") <(echo "$RT") | tr '\n' ' ')"
+log "tables: $(wc -l <<<"$RT") restored, $(wc -l <<<"$LT") live, same names"
+
+printf '%-32s %12s %12s\n' table restored live_now
+for t in $RT; do
+  printf '%-32s %12s %12s\n' "$t" "$($R -c "select count(*) from \"$t\"")" "$($L -c "select count(*) from \"$t\"")"
+done
+
+RM=$($R -c "select count(*) from refinery_schema_history"); LM=$($L -c "select count(*) from refinery_schema_history")
+[ "$RM" = "$LM" ] || die "migrations: $RM restored, $LM live"
+RH=$($R -c "select coalesce(max(height),0) from blocks"); LH=$($L -c "select coalesce(max(height),0) from blocks")
+[ "$RH" -gt 0 ] || die "restored blocks table is empty"
+[ "$RH" -le "$LH" ] || die "restored height $RH is above live $LH"
+log "migrations: $RM restored, $LM live"
+log "newest block: restored $RH ($($R -c "select timestamp from blocks where height=$RH")), live now $LH"
+log "restored database size: $($R -c "select pg_size_pretty(pg_database_size('$DB'))"), indexes: $($R -c "select count(*) from pg_indexes where schemaname='public'") (live $($L -c "select count(*) from pg_indexes where schemaname='public'"))"
+log "PASS"
