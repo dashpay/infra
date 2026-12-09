@@ -96,3 +96,35 @@ resource "aws_route" "default_ipv6" {
 
   depends_on = [aws_vpc_ipv6_cidr_block_association.default]
 }
+
+# The VPC's default network ACL, which all four subnets use. It is looked
+# up, not adopted: `aws_default_network_acl` would take over every rule in
+# it, and the rules it has are nobody's Terraform.
+data "aws_network_acls" "default" {
+  vpc_id = data.aws_vpc.default.id
+
+  filter {
+    name   = "default"
+    values = ["true"]
+  }
+}
+
+# AWS adds these two rules itself when a VPC is given an IPv6 block, but
+# only to a default ACL whose rules were never changed. This one was (rule
+# 10 in each direction denies one IPv4 address; read on 2026-12-09), so
+# without them the ACL's last rule drops every IPv6 packet to and from the
+# subnets: a host would hold an address it can neither be reached on nor
+# reach out over. 101 is the number AWS uses for them. They are the IPv6
+# twins of rule 100; what a host accepts is its security group's business.
+resource "aws_network_acl_rule" "default_ipv6" {
+  for_each = { ingress = false, egress = true }
+
+  network_acl_id  = one(data.aws_network_acls.default.ids)
+  rule_number     = 101
+  egress          = each.value
+  protocol        = "-1"
+  rule_action     = "allow"
+  ipv6_cidr_block = "::/0"
+
+  depends_on = [aws_vpc_ipv6_cidr_block_association.default]
+}

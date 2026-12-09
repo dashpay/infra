@@ -319,7 +319,16 @@ resource "aws_instance" "explorer" {
   # from it. `subnet_id` stays the looked-up id on purpose: the adopted
   # subnet is the same one, and its id here could show as unknown in a
   # plan, which would read as a new host.
-  depends_on = [aws_default_subnet.ipv6]
+  #
+  # The rest is the path the address needs: the route, the network ACL's
+  # rules and the group's egress rule. A host starts to use an address the
+  # moment it holds one, so the address comes last.
+  depends_on = [
+    aws_default_subnet.ipv6,
+    aws_route.default_ipv6,
+    aws_network_acl_rule.default_ipv6,
+    aws_vpc_security_group_egress_rule.explorer_ipv6,
+  ]
 }
 
 resource "aws_eip" "explorer" {

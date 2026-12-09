@@ -67,8 +67,11 @@ Elastic IP and one IPv6 address each, the four names under
 
 The default VPC has an IPv6 block of Amazon's for these two hosts
 (`network.tf`): a `/56` on the VPC, a `/64` on the default subnets of
-`us-west-2a` and `us-west-2b`, and a `::/0` route to the internet gateway.
-No other host in the VPC has an IPv6 address, and none gets one unless its
+`us-west-2a` and `us-west-2b`, a `::/0` route to the internet gateway, and
+two rules (number 101, in and out) in the VPC's default network ACL that
+allow IPv6. AWS adds those rules itself only to an ACL nobody has changed,
+and this one has a hand-made deny rule, so they are made here; without
+them the ACL drops every IPv6 packet. No other host in the VPC has an IPv6 address, and none gets one unless its
 resource asks for it.
 
 There is no Elastic IP for IPv6. A host's address belongs to its network
@@ -235,7 +238,8 @@ network.
 - **The default VPC and its subnets**: nobody's. They are looked up. The
   exceptions are the VPC's IPv6 block and the two default subnets that carry
   IPv6, which are adopted here (`network.tf`); the stack changes nothing
-  else about them. The VPC's network ACL is not here either.
+  else about them. The VPC's network ACL is looked up too: this stack owns
+  the two IPv6 rules numbered 101 in it and no other rule.
 - **The address pool**: the `account` stack.
 - **What runs on the hosts.** Terraform makes a host and hands it a
   first-boot script. The containers, their versions and their configuration
