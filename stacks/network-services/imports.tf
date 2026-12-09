@@ -197,3 +197,19 @@ import {
   to = aws_eip_association.dnsseed["testnet"]
   id = "eipassoc-01564ddeeea258ce9"
 }
+
+# --- IPv6: the two default subnets that carry it (network.tf) ---
+#
+# Not from 2026-11-20: these are AWS's own default subnets, adopted in
+# December 2026 so that they can be given a /64. With the import the plan
+# shows them as the subnets they are, changed in place.
+
+import {
+  to = aws_default_subnet.ipv6["us-west-2a"]
+  id = "subnet-f71aff8e"
+}
+
+import {
+  to = aws_default_subnet.ipv6["us-west-2b"]
+  id = "subnet-d0d8dc98"
+}

@@ -54,14 +54,52 @@ To check a seeder: `dig +short dnsseed.dash.org @68.67.122.246` (testnet:
 
 `explorer.tf`: `explorer-testnet` (`t3.large`, 100 GB) and `explorer-mainnet`
 (`t3.xlarge`, 200 GB), their shared role `platform-explorer-host`, the
-security group `platform-explorer` (80 and 443 in), one Elastic IP each, the
-four names under `networks.dash.org`, and the bucket their database dumps are
-copied to.
+security group `platform-explorer` (80 and 443 in, IPv4 and IPv6), one
+Elastic IP and one IPv6 address each, the four names under
+`networks.dash.org`, and the bucket their database dumps are copied to.
 
 | Network | Site | API |
 |---|---|---|
 | testnet | `explorer.testnet.networks.dash.org` | `api.explorer.testnet.networks.dash.org` |
 | mainnet | `explorer.mainnet.networks.dash.org` | `api.explorer.mainnet.networks.dash.org` |
+
+#### IPv6
+
+The default VPC has an IPv6 block of Amazon's for these two hosts
+(`network.tf`): a `/56` on the VPC, a `/64` on the default subnets of
+`us-west-2a` and `us-west-2b`, and a `::/0` route to the internet gateway.
+No other host in the VPC has an IPv6 address, and none gets one unless its
+resource asks for it.
+
+There is no Elastic IP for IPv6. A host's address belongs to its network
+interface and stays through a stop and a start. What keeps it across a
+rebuild is `ipv6` in `local.explorers`. It is filled in two steps, because
+the provider replaces a running instance whose `ipv6_addresses` is changed
+and only adds an address in place through `ipv6_address_count`:
+
+1. With `ipv6 = null` an apply gives the host one address of AWS's choice
+   and publishes no AAAA record. The plan must show the instance **updated
+   in place**. The address is in the output `explorer`.
+2. Check that the host answers on it (below), then write the address into
+   `ipv6`, exactly as the output prints it. The plan must then show the
+   network's two AAAA records and **no change to the instance**. If it
+   shows a replacement, do not apply.
+
+Check, from a machine with IPv6, with the name still resolving to IPv4 only:
+
+```
+curl -6 -sS -o /dev/null -w '%{http_code}\n' --resolve explorer.testnet.networks.dash.org:443:[<address>] https://explorer.testnet.networks.dash.org/
+```
+
+and on the host that it holds the address (`ip -6 addr show dev ens5`) and
+reaches out over it (`curl -6 -sS -o /dev/null -w '%{http_code}\n' https://ipv6.google.com`).
+An AAAA record goes out only after that: Let's Encrypt validates over IPv6
+when a name has one, so a record for an address that does not answer puts
+the certificate at risk.
+
+Never change an address once it is written, the number of a subnet in
+`local.ipv6_subnets`, or the VPC's block (`prevent_destroy`): each loses the
+addresses, and four AAAA records in a zone that is not ours name them.
 
 Each host (Ubuntu 24.04, x86-64) runs two things:
 
@@ -174,7 +212,10 @@ network.
 - **The `dashhq.org` names** (`pe.dashhq.org`, `api.pe.dashhq.org`,
   `testnet.pe.dashhq.org`, `api.testnet.pe.dashhq.org`). The zone is not
   ours. They must be A records for the Explorer hosts' addresses (output
-  `explorer`); Caddy on the hosts answers for them beside our own names.
+  `explorer`, `public_ip`); Caddy on the hosts answers for them beside our
+  own names. Once a host's IPv6 address is written into `local.explorers`
+  they may have AAAA records for it as well (`ipv6` in the same output),
+  and must not have any other.
 - **The `dash.org` names.** `dash.org` is a Cloudflare zone, changed by
   hand. It must say:
 
@@ -191,7 +232,10 @@ network.
 - **The zone `dashevo.org`**: the `dns` stack. This stack owns two records
   in it: `insight.dashevo.org` and the certificate's validation record for
   that name.
-- **The default VPC and its subnets**: nobody's. They are looked up.
+- **The default VPC and its subnets**: nobody's. They are looked up. The
+  exceptions are the VPC's IPv6 block and the two default subnets that carry
+  IPv6, which are adopted here (`network.tf`); the stack changes nothing
+  else about them. The VPC's network ACL is not here either.
 - **The address pool**: the `account` stack.
 - **What runs on the hosts.** Terraform makes a host and hands it a
   first-boot script. The containers, their versions and their configuration
