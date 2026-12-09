@@ -87,9 +87,47 @@ Each site answers on two names with no redirect between them: ours and the
 `dashhq.org` one (`SITE_HOSTS` and `API_HOSTS` in the env files).
 
 The Explorer's images are local tags on the host (`pe-api:local`,
-`pe-indexer:local`, `pe-frontend:<network>-prod`), not registry images. Where
-they come from, and how the Explorer is updated with a network upgrade, is in
-the operators' runbook, not here.
+`pe-indexer:local`, `pe-frontend:<network>-prod`). How the Explorer is
+updated with a network upgrade is in the operators' runbook, not here.
+
+### Platform Explorer images
+
+`explorer-images.tf`: the CodeBuild project `platform-explorer-images`, its
+role and log group, and three ECR repositories, `platform-explorer/api`,
+`platform-explorer/indexer` and `platform-explorer/frontend`. The hosts' role
+may pull from them.
+
+The build's code is `explorer-images/`:
+
+| File | What |
+|---|---|
+| `images.env` | The refs of `pshenmic/platform-explorer` each image is built from |
+| `patches/<image>/*.patch` | Our changes on top of that ref, applied in name order. Every patch here should also be a pull request upstream |
+| `Dockerfile.indexer`, `Dockerfile.frontend` | Ours, each a copy of upstream's with the differences named at its top. The API is built with upstream's own Dockerfile |
+| `frontend/env`, `frontend/package-lock.json` | The frontend's settings (our site names) and the dependency versions it is built with |
+| `build.sh` | Clones upstream, applies the patches, builds, pushes |
+
+A tag is made from the ref and from everything of ours that goes into the
+image: `platform-explorer/api:277cbc7c`,
+`platform-explorer/indexer:277cbc7c-<hash>`,
+`platform-explorer/frontend:2.6.2-<hash>-mainnet`. Tags never move, and a tag
+that exists is not built again.
+
+To build: change `images.env` or the patches, `terraform apply` (which uploads
+the code), then
+
+```sh
+aws codebuild start-build --project-name platform-explorer-images
+```
+
+Add `--environment-variables-override name=IMAGES,value=frontend` to build one
+image only. The log is in CloudWatch, `/aws/codebuild/platform-explorer-images`,
+and ends with the tags and digests of what was built. A whole build takes
+about an hour, most of it the indexer.
+
+Nothing starts a build by itself and nothing moves a host to a new image:
+on the host, pull the image, tag it with the local name and recreate that one
+service (the runbook has the steps).
 
 Two secrets exist on each host and nowhere else: the database password and
 the Explorer's Core RPC password, in `/opt/pe-prod/.secrets` (root only),

@@ -1,0 +1,1642 @@
+From 462f0cfcb1cfbde81ee8e5e44178602014d7d9f4 Mon Sep 17 00:00:00 2001
+From: infraclaw-worker <infraclaw-worker@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 23:27:28 +0000
+Subject: [PATCH] dashhq local frontend changes (as read from the pe.dashhq.org
+ image on 2026-11-26)
+
+---
+ .../frontend/src/__tests__/api-retry.test.ts  | 93 +++++++++++++++++++
+ packages/frontend/src/app/blocks/Blocks.tsx   | 20 ++--
+ .../contestedResources/ContestedResources.tsx | 20 ++--
+ .../src/app/dataContracts/DataContracts.tsx   | 20 ++--
+ packages/frontend/src/app/home/Home.tsx       | 17 ++++
+ .../src/app/identities/Identities.tsx         | 20 ++--
+ .../app/masternodeVotes/MasternodeVotes.tsx   | 20 ++--
+ packages/frontend/src/app/search/Search.tsx   | 65 +++++++++++++
+ packages/frontend/src/app/search/page.tsx     | 13 +++
+ packages/frontend/src/app/tokens/Tokens.tsx   | 20 ++--
+ .../src/app/transactions/Transactions.tsx     | 20 ++--
+ .../src/app/validators/Validators.tsx         | 21 +++--
+ .../components/Errors/ErrorMessageBlock.css   | 15 +++
+ .../frontend/src/components/Errors/index.tsx  | 19 +++-
+ .../src/components/blocks/BlocksList.tsx      | 56 +++--------
+ .../components/home/DataContractsRating.tsx   |  6 +-
+ .../src/components/home/HomeLeaders.tsx       |  6 +-
+ .../components/home/IdentityGrowthChart.tsx   |  7 +-
+ .../src/components/home/MetricChart.tsx       |  8 +-
+ .../src/components/home/RichestIdentities.tsx |  6 +-
+ .../src/components/home/ShieldedPoolCard.tsx  |  3 +-
+ .../src/components/home/TrendingTokens.tsx    |  6 +-
+ .../src/components/home/TxActivityChart.tsx   |  8 +-
+ .../src/components/home/TxTypesBar.tsx        |  6 +-
+ .../src/components/layout/IndexingBanner.tsx  | 65 +++++++++++++
+ .../src/components/layout/RootComponent.tsx   |  2 +
+ .../src/components/layout/navbar/Dropdown.tsx |  4 +
+ .../components/search/GlobalSearchInput.tsx   | 79 +++++-----------
+ .../components/search/getFirstResultUrl.ts    | 39 ++++++++
+ packages/frontend/src/util/Api.ts             | 32 +++++--
+ 30 files changed, 516 insertions(+), 200 deletions(-)
+ create mode 100644 packages/frontend/src/__tests__/api-retry.test.ts
+ create mode 100644 packages/frontend/src/app/search/Search.tsx
+ create mode 100644 packages/frontend/src/app/search/page.tsx
+ create mode 100644 packages/frontend/src/components/layout/IndexingBanner.tsx
+ create mode 100644 packages/frontend/src/components/search/getFirstResultUrl.ts
+
+diff --git a/packages/frontend/src/__tests__/api-retry.test.ts b/packages/frontend/src/__tests__/api-retry.test.ts
+new file mode 100644
+index 000000000..f21d6b442
+--- /dev/null
++++ b/packages/frontend/src/__tests__/api-retry.test.ts
+@@ -0,0 +1,93 @@
++import { beforeEach, afterEach, test, expect, jest } from '@jest/globals'
++import { getTransactions, getStatus, decodeTx, search } from '../util/Api'
++import { ResponseErrorNotFound, ResponseErrorTimeout } from '../util/Errors'
++
++const response = (status = 200, data = {}) =>
++  ({
++    status,
++    json: async () => data,
++    text: async () => JSON.stringify(data),
++    body: { cancel: async () => {} }
++  }) as unknown as Response
++
++beforeEach(() => {
++  jest.useFakeTimers()
++  global.fetch = jest.fn<typeof globalThis.fetch>()
++  jest.spyOn(console, 'error').mockImplementation(() => {})
++  jest.spyOn(console, 'warn').mockImplementation(() => {})
++})
++
++afterEach(() => {
++  jest.useRealTimers()
++  jest.restoreAllMocks()
++})
++
++test.each([500, 502, 503, 504])('GET retries HTTP %i twice and recovers', async status => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch
++    .mockResolvedValueOnce(response(status))
++    .mockResolvedValueOnce(response(status))
++    .mockResolvedValue(response())
++  const request = getTransactions()
++  await jest.runAllTimersAsync()
++  await expect(request).resolves.toEqual({})
++  expect(fetch).toHaveBeenCalledTimes(3)
++})
++
++test('GET retries two network failures and encodes search queries', async () => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch
++    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
++    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
++    .mockResolvedValue(response())
++  const request = search('a&b')
++  await jest.runAllTimersAsync()
++  await expect(request).resolves.toEqual({})
++  expect(fetch).toHaveBeenCalledTimes(3)
++  expect(fetch.mock.calls[0][0]).toContain('search?query=a%26b')
++})
++
++test('GET stops after three failed attempts', async () => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch.mockRejectedValue(new TypeError('Failed to fetch'))
++  const request = expect(getTransactions()).rejects.toThrow('Failed to fetch')
++  await jest.runAllTimersAsync()
++  await request
++  expect(fetch).toHaveBeenCalledTimes(3)
++})
++
++test('GET retries timeouts and stops after the third timeout', async () => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch.mockImplementation(() => new Promise(() => {}))
++  const request = expect(getTransactions()).rejects.toBeInstanceOf(ResponseErrorTimeout)
++  await jest.runAllTimersAsync()
++  await request
++  expect(fetch).toHaveBeenCalledTimes(3)
++  expect(fetch.mock.calls.every(([, options]) => options?.signal?.aborted)).toBe(true)
++})
++
++test.each([400, 401, 403, 404, 429])('GET never retries HTTP %i', async status => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch.mockResolvedValue(response(status))
++  await expect(getTransactions()).rejects.toThrow()
++  expect(fetch).toHaveBeenCalledTimes(1)
++})
++
++test('404 remains a not-found error', async () => {
++  ;(global.fetch as jest.Mock<typeof globalThis.fetch>).mockResolvedValue(response(404))
++  await expect(search('absent')).rejects.toBeInstanceOf(ResponseErrorNotFound)
++})
++
++test('status does not retry 503 while indexing', async () => {
++  ;(global.fetch as jest.Mock<typeof globalThis.fetch>).mockResolvedValue(response(503))
++  await expect(getStatus()).rejects.toThrow()
++  expect(global.fetch).toHaveBeenCalledTimes(1)
++})
++
++test('POST never retries server or network failures', async () => {
++  const fetch = global.fetch as jest.Mock<typeof globalThis.fetch>
++  fetch.mockResolvedValueOnce(response(503)).mockRejectedValueOnce(new TypeError('Failed to fetch'))
++  await expect(decodeTx('test')).rejects.toThrow()
++  await expect(decodeTx('test')).rejects.toThrow()
++  expect(fetch).toHaveBeenCalledTimes(2)
++})
+diff --git a/packages/frontend/src/app/blocks/Blocks.tsx b/packages/frontend/src/app/blocks/Blocks.tsx
+index 19954f9dc..4f3440b5b 100644
+--- a/packages/frontend/src/app/blocks/Blocks.tsx
++++ b/packages/frontend/src/app/blocks/Blocks.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { Block, LoadableState, PaginatedResultSet } from '../../types'
+ import './Blocks.css'
+@@ -196,6 +196,7 @@ function Blocks({ defaultPage = 1, defaultPageSize }: BlocksProps) {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const router = useRouter()
+@@ -213,6 +214,7 @@ function Blocks({ defaultPage = 1, defaultPageSize }: BlocksProps) {
+       setBlocks(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setBlocks(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -251,15 +253,12 @@ function Blocks({ defaultPage = 1, defaultPageSize }: BlocksProps) {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setBlocks, err)
+-        }
++        setBlocks(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -347,7 +346,7 @@ function Blocks({ defaultPage = 1, defaultPageSize }: BlocksProps) {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !blocks.error && items.length < total
+   }
+ 
+   return (
+@@ -355,7 +354,10 @@ function Blocks({ defaultPage = 1, defaultPageSize }: BlocksProps) {
+       <div className={'InfoBlock'}>
+         {blocks.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <BlocksList
+diff --git a/packages/frontend/src/app/contestedResources/ContestedResources.tsx b/packages/frontend/src/app/contestedResources/ContestedResources.tsx
+index 18ad38771..f7f00584e 100644
+--- a/packages/frontend/src/app/contestedResources/ContestedResources.tsx
++++ b/packages/frontend/src/app/contestedResources/ContestedResources.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type {
+   ContestedResource,
+@@ -118,6 +118,7 @@ function ContestedResources() {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const router = useRouter()
+@@ -135,6 +136,7 @@ function ContestedResources() {
+       setResources(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setResources(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -217,15 +219,12 @@ function ContestedResources() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setResources, err)
+-        }
++        setResources(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -305,7 +304,7 @@ function ContestedResources() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !resources.error && items.length < total
+   }
+ 
+   return (
+@@ -313,7 +312,10 @@ function ContestedResources() {
+       <div className={'InfoBlock'}>
+         {resources.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <ContestedResourcesList
+diff --git a/packages/frontend/src/app/dataContracts/DataContracts.tsx b/packages/frontend/src/app/dataContracts/DataContracts.tsx
+index 99637a976..60c551c9a 100644
+--- a/packages/frontend/src/app/dataContracts/DataContracts.tsx
++++ b/packages/frontend/src/app/dataContracts/DataContracts.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '@components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { DataContract, LoadableState, PaginatedResultSet } from '../../types'
+ import './DataContractsPage.css'
+@@ -128,6 +128,7 @@ function DataContractsLayout() {
+   const [loadingMore, setLoadingMore] = useState(false)
+   const [systemItems, setSystemItems] = useState<DataContract[]>([])
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const router = useRouter()
+@@ -151,6 +152,7 @@ function DataContractsLayout() {
+       setContracts(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setContracts(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -213,15 +215,12 @@ function DataContractsLayout() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setContracts, err)
+-        }
++        setContracts(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -308,7 +307,7 @@ function DataContractsLayout() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: pageItems.length < total
++    hasMore: !contracts.error && pageItems.length < total
+   }
+ 
+   return (
+@@ -316,7 +315,10 @@ function DataContractsLayout() {
+       <div className={'InfoBlock'}>
+         {contracts.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={pageItems.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <DataContractsList
+diff --git a/packages/frontend/src/app/home/Home.tsx b/packages/frontend/src/app/home/Home.tsx
+index 002f87e80..cffdcc4da 100644
+--- a/packages/frontend/src/app/home/Home.tsx
++++ b/packages/frontend/src/app/home/Home.tsx
+@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
+ import { useQuery, useQueries } from '@tanstack/react-query'
+ import * as Api from '../../util/Api'
+ import HomeHero from './HomeHero'
++import { ErrorMessageBlock } from '../../components/Errors'
+ import useNearViewport from '../../hooks/useNearViewport'
+ import { HeroMeta } from '../../components/home/HeroMeta'
+ import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
+@@ -350,6 +351,14 @@ function Home({ brand }: { brand?: ReactNode }) {
+             />
+           </div>
+           <div className={'HomeOverview__Tx'}>
++            {txQuery.isError && (
++              <ErrorMessageBlock
++                inline={Boolean(txQuery.data?.resultSet?.length)}
++                onRetry={() => {
++                  void txQuery.refetch()
++                }}
++              />
++            )}
+             <CompactTxList
+               transactions={txQuery.data?.resultSet}
+               limit={5}
+@@ -359,6 +368,14 @@ function Home({ brand }: { brand?: ReactNode }) {
+             />
+           </div>
+           <div className={'HomeOverview__Blocks'}>
++            {blocksQuery.isError && (
++              <ErrorMessageBlock
++                inline={Boolean(blocksQuery.data?.resultSet?.length)}
++                onRetry={() => {
++                  void blocksQuery.refetch()
++                }}
++              />
++            )}
+             <CompactBlocksList
+               blocks={blocksQuery.data?.resultSet}
+               limit={5}
+diff --git a/packages/frontend/src/app/identities/Identities.tsx b/packages/frontend/src/app/identities/Identities.tsx
+index 98dc11098..def641f4f 100644
+--- a/packages/frontend/src/app/identities/Identities.tsx
++++ b/packages/frontend/src/app/identities/Identities.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { Identity, LoadableState, PaginatedResultSet } from '../../types'
+ import './IdentitiesPage.css'
+@@ -113,6 +113,7 @@ function Identities() {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({ identity_type: 'regular' })
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({
+     identity_type: ['regular']
+@@ -136,6 +137,7 @@ function Identities() {
+       setIdentities(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setIdentities(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -208,15 +210,12 @@ function Identities() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setIdentities, err)
+-        }
++        setIdentities(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode, sort.order, sort.order_by])
++  }, [currentPage, pageSize, filters, scrollMode, sort.order, sort.order_by, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -292,7 +291,7 @@ function Identities() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !identities.error && items.length < total
+   }
+ 
+   return (
+@@ -300,7 +299,10 @@ function Identities() {
+       <div className={'InfoBlock'}>
+         {identities.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <IdentitiesList
+diff --git a/packages/frontend/src/app/masternodeVotes/MasternodeVotes.tsx b/packages/frontend/src/app/masternodeVotes/MasternodeVotes.tsx
+index fc070c0c1..b72ad0871 100644
+--- a/packages/frontend/src/app/masternodeVotes/MasternodeVotes.tsx
++++ b/packages/frontend/src/app/masternodeVotes/MasternodeVotes.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { LoadableState, PaginatedResultSet, Vote } from '../../types'
+ import './MasternodeVotes.css'
+@@ -99,6 +99,7 @@ function MasternodeVotes() {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const router = useRouter()
+@@ -116,6 +117,7 @@ function MasternodeVotes() {
+       setVotes(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setVotes(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -145,15 +147,12 @@ function MasternodeVotes() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setVotes, err)
+-        }
++        setVotes(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -233,7 +232,7 @@ function MasternodeVotes() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !votes.error && items.length < total
+   }
+ 
+   return (
+@@ -241,7 +240,10 @@ function MasternodeVotes() {
+       <div className={'InfoBlock'}>
+         {votes.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <VotesList
+diff --git a/packages/frontend/src/app/search/Search.tsx b/packages/frontend/src/app/search/Search.tsx
+new file mode 100644
+index 000000000..bcb2ccffd
+--- /dev/null
++++ b/packages/frontend/src/app/search/Search.tsx
+@@ -0,0 +1,65 @@
++'use client'
++
++import { useEffect, useState } from 'react'
++import { useRouter } from 'next/navigation'
++import * as Api from '../../util/Api'
++import { ResponseErrorNotFound } from '../../util/Errors'
++import { ErrorMessageBlock } from '../../components/Errors'
++import SearchResultsList, {
++  type SearchResultsData
++} from '../../components/search/SearchResultsList'
++import { getFirstResultUrl } from '../../components/search/getFirstResultUrl'
++import type { LoadableState } from '../../types'
++
++export default function Search({ query }: { query: string }) {
++  const router = useRouter()
++  const [results, setResults] = useState<LoadableState<SearchResultsData>>({
++    data: {},
++    loading: Boolean(query),
++    error: false
++  })
++  const [retryKey, setRetryKey] = useState(0)
++
++  useEffect(() => {
++    let cancelled = false
++    if (!query) {
++      setResults({ data: {}, loading: false, error: false })
++      return
++    }
++    setResults({ data: {}, loading: true, error: false })
++    Api.search(query)
++      .then(res => {
++        const data = res as SearchResultsData
++        if (cancelled) return
++        const first = Object.values(data).find(items => items?.length)
++        const url = getFirstResultUrl(data)
++        if (first?.length === 1 && url) router.replace(url)
++        setResults({ data, loading: false, error: false })
++      })
++      .catch(error => {
++        if (cancelled) return
++        setResults({ data: {}, loading: false, error: !(error instanceof ResponseErrorNotFound) })
++      })
++    return () => {
++      cancelled = true
++    }
++  }, [query, retryKey, router])
++
++  const hasResults = Object.values(results.data || {}).some(items => items?.length)
++  return (
++    <div className={'ListPage'}>
++      <div className={'InfoBlock'}>
++        <h1>Search</h1>
++        {!query ? (
++          <p>Enter a query in the search field above.</p>
++        ) : results.error ? (
++          <ErrorMessageBlock onRetry={() => setRetryKey(key => key + 1)} />
++        ) : !results.loading && !hasResults ? (
++          <p>No results for “{query}”</p>
++        ) : (
++          <SearchResultsList results={results} />
++        )}
++      </div>
++    </div>
++  )
++}
+diff --git a/packages/frontend/src/app/search/page.tsx b/packages/frontend/src/app/search/page.tsx
+new file mode 100644
+index 000000000..ddc8ec2a6
+--- /dev/null
++++ b/packages/frontend/src/app/search/page.tsx
+@@ -0,0 +1,13 @@
++import type { Metadata } from 'next'
++import Search from './Search'
++
++export const metadata: Metadata = { title: 'Search — Dash Platform Explorer' }
++
++export default async function SearchRoute({
++  searchParams
++}: {
++  searchParams: Promise<{ query?: string | string[] }>
++}) {
++  const { query = '' } = await searchParams
++  return <Search query={(Array.isArray(query) ? query[0] : query).trim()} />
++}
+diff --git a/packages/frontend/src/app/tokens/Tokens.tsx b/packages/frontend/src/app/tokens/Tokens.tsx
+index 21ec4d470..258e30769 100644
+--- a/packages/frontend/src/app/tokens/Tokens.tsx
++++ b/packages/frontend/src/app/tokens/Tokens.tsx
+@@ -9,7 +9,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { LoadableState, PaginatedResultSet, Token } from '../../types'
+ import './Tokens.css'
+@@ -71,6 +71,7 @@ function Tokens() {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const router = useRouter()
+@@ -88,6 +89,7 @@ function Tokens() {
+       setTokens(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setTokens(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -117,15 +119,12 @@ function Tokens() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setTokens, err)
+-        }
++        setTokens(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -200,7 +199,7 @@ function Tokens() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !tokens.error && items.length < total
+   }
+ 
+   return (
+@@ -208,7 +207,10 @@ function Tokens() {
+       <div className={'InfoBlock'}>
+         {tokens.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <TokensList
+diff --git a/packages/frontend/src/app/transactions/Transactions.tsx b/packages/frontend/src/app/transactions/Transactions.tsx
+index 09526f649..ee28a4c74 100644
+--- a/packages/frontend/src/app/transactions/Transactions.tsx
++++ b/packages/frontend/src/app/transactions/Transactions.tsx
+@@ -19,7 +19,7 @@ import {
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+ import { ErrorMessageBlock } from '../../components/Errors'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { fetchHandlerSuccess } from '../../util'
+ import { usePathname, useSearchParams } from 'next/navigation'
+ import type { LoadableState, PaginatedResultSet, Transaction } from '../../types'
+ import './Transactions.css'
+@@ -72,6 +72,7 @@ function Transactions({ defaultPage = 1, defaultPageSize }: TransactionsProps) {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>(() =>
+     toTransactionsApiFilters({ type: urlTypes })
+   )
+@@ -107,6 +108,7 @@ function Transactions({ defaultPage = 1, defaultPageSize }: TransactionsProps) {
+       setTransactions(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setTransactions(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -151,15 +153,12 @@ function Transactions({ defaultPage = 1, defaultPageSize }: TransactionsProps) {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setTransactions, err)
+-        }
++        setTransactions(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode])
++  }, [currentPage, pageSize, filters, scrollMode, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -255,7 +254,7 @@ function Transactions({ defaultPage = 1, defaultPageSize }: TransactionsProps) {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !transactions.error && items.length < total
+   }
+ 
+   return (
+@@ -263,7 +262,10 @@ function Transactions({ defaultPage = 1, defaultPageSize }: TransactionsProps) {
+       <div className={'InfoBlock'}>
+         {transactions.error ? (
+           <div className={'ListPage__Error'}>
+-            <ErrorMessageBlock />
++            <ErrorMessageBlock
++              inline={items.length > 0}
++              onRetry={() => setRetryKey(key => key + 1)}
++            />
+           </div>
+         ) : null}
+         <TransactionsList
+diff --git a/packages/frontend/src/app/validators/Validators.tsx b/packages/frontend/src/app/validators/Validators.tsx
+index 5f43bde46..d1d3688ca 100644
+--- a/packages/frontend/src/app/validators/Validators.tsx
++++ b/packages/frontend/src/app/validators/Validators.tsx
+@@ -8,7 +8,8 @@ import {
+   writeListScrollMode,
+   type ListScrollMode
+ } from '../../components/ui/lists/DataList/listScrollMode'
+-import { fetchHandlerSuccess, fetchHandlerError } from '../../util'
++import { ErrorMessageBlock } from '../../components/Errors'
++import { fetchHandlerSuccess } from '../../util'
+ import { ResponseErrorNotFound } from '../../util/Errors'
+ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+ import type { LoadableState, PaginatedResultSet, Validator } from '../../types'
+@@ -133,6 +134,7 @@ function Validators() {
+   const [scrollMode, setScrollMode] = useState<ListScrollMode>('continuous')
+   const [loadingMore, setLoadingMore] = useState(false)
+   const fetchGen = useRef(0)
++  const [retryKey, setRetryKey] = useState(0)
+   const [filters, setFilters] = useState<QueryFilters>({})
+   const [columnFilters, setColumnFilters] = useState<Record<string, unknown>>({})
+   const [sort, setSort] = useState<{ order_by: string; order: 'asc' | 'desc' }>({
+@@ -154,6 +156,7 @@ function Validators() {
+       setValidators(prev => ({ ...prev, loading: true, error: false }))
+       setLoadingMore(false)
+     } else {
++      setValidators(prev => ({ ...prev, error: false }))
+       setLoadingMore(true)
+     }
+ 
+@@ -218,15 +221,12 @@ function Validators() {
+         }
+         setLoadingMore(false)
+       })
+-      .catch(err => {
++      .catch(() => {
+         if (gen !== fetchGen.current) return
+-        if (replace) {
+-          setTotal(0)
+-          fetchHandlerError(setValidators, err)
+-        }
++        setValidators(prev => ({ ...prev, loading: false, error: true }))
+         setLoadingMore(false)
+       })
+-  }, [currentPage, pageSize, filters, scrollMode, sort.order, sort.order_by])
++  }, [currentPage, pageSize, filters, scrollMode, sort.order, sort.order_by, retryKey])
+ 
+   useEffect(() => {
+     setPageSize(
+@@ -306,12 +306,17 @@ function Validators() {
+     },
+     onLoadMore,
+     loadingMore,
+-    hasMore: items.length < total
++    hasMore: !validators.error && items.length < total
+   }
+ 
+   return (
+     <div className={'ListPage ValidatorsPage'}>
+       <div className={'InfoBlock'}>
++        {validators.error && items.length > 0 ? (
++          <div className={'ListPage__Error'}>
++            <ErrorMessageBlock inline onRetry={() => setRetryKey(key => key + 1)} />
++          </div>
++        ) : null}
+         <ValidatorsList
+           list={items}
+           error={validators.error}
+diff --git a/packages/frontend/src/components/Errors/ErrorMessageBlock.css b/packages/frontend/src/components/Errors/ErrorMessageBlock.css
+index e6aa6ec60..e3214617c 100644
+--- a/packages/frontend/src/components/Errors/ErrorMessageBlock.css
++++ b/packages/frontend/src/components/Errors/ErrorMessageBlock.css
+@@ -17,3 +17,18 @@
+   color: #ddd;
+   flex-shrink: 0;
+ }
++
++.ErrorMessageBlock--Inline {
++  padding: var(--pe-space-2);
++  font-size: 0.875rem;
++  opacity: 1;
++}
++
++.ErrorMessageBlock__Retry {
++  color: inherit;
++  font: inherit;
++  background: none;
++  border: 0;
++  text-decoration: underline;
++  cursor: pointer;
++}
+diff --git a/packages/frontend/src/components/Errors/index.tsx b/packages/frontend/src/components/Errors/index.tsx
+index cf99d9b75..bd1a02260 100644
+--- a/packages/frontend/src/components/Errors/index.tsx
++++ b/packages/frontend/src/components/Errors/index.tsx
+@@ -1,3 +1,5 @@
++'use client'
++
+ import type { CSSProperties, ReactNode } from 'react'
+ import './ErrorMessageBlock.css'
+ 
+@@ -6,13 +8,17 @@ interface ErrorMessageBlockProps {
+   h?: string | number
+   text?: ReactNode
+   warningIcon?: boolean
++  onRetry?: () => void
++  inline?: boolean
+ }
+ 
+ function ErrorMessageBlock({
+   w = '100%',
+   h = '100%',
+   text,
+-  warningIcon = true
++  warningIcon = true,
++  onRetry = () => window.location.reload(),
++  inline = false
+ }: ErrorMessageBlockProps) {
+   const style: CSSProperties = {
+     width: typeof w === 'number' ? `${w}px` : w,
+@@ -20,7 +26,11 @@ function ErrorMessageBlock({
+   }
+ 
+   return (
+-    <div className={'ErrorMessageBlock'} style={style}>
++    <div
++      className={`ErrorMessageBlock${inline ? ' ErrorMessageBlock--Inline' : ''}`}
++      style={style}
++      role={'status'}
++    >
+       <div className={'ErrorMessageBlock__Inner'}>
+         {warningIcon && (
+           <svg
+@@ -46,7 +56,10 @@ function ErrorMessageBlock({
+             <circle cx={'12'} cy={'17.5'} r={'1'} fill={'currentColor'} />
+           </svg>
+         )}
+-        {text || 'Error loading data'}
++        {text || (inline ? "Couldn't load more —" : 'Temporarily unavailable')}
++        <button type={'button'} className={'ErrorMessageBlock__Retry'} onClick={onRetry}>
++          Retry
++        </button>
+       </div>
+     </div>
+   )
+diff --git a/packages/frontend/src/components/blocks/BlocksList.tsx b/packages/frontend/src/components/blocks/BlocksList.tsx
+index d46e382d2..846f0492c 100644
+--- a/packages/frontend/src/components/blocks/BlocksList.tsx
++++ b/packages/frontend/src/components/blocks/BlocksList.tsx
+@@ -2,9 +2,9 @@
+ 
+ import { columnLayout } from './BlocksList.columns'
+ 
+-import { useMemo, type ReactNode } from 'react'
++import type { ReactNode } from 'react'
+ import { useRouter } from 'next/navigation'
+-import { useQuery, useQueries } from '@tanstack/react-query'
++import { useQuery } from '@tanstack/react-query'
+ import { Badge } from '../ui/Badge'
+ import { Identifier, NotActive, TimeDelta, BigNumber, DateBlock } from '../data'
+ import { BlockIcon } from '../ui/icons'
+@@ -19,15 +19,9 @@ import type { Epoch } from '../../types'
+ import './BlocksList.css'
+ import './BlocksListItem.css'
+ 
+-function epochIndexForTimestamp(timestamp: string | undefined, epoch: Epoch | null | undefined) {
+-  if (!timestamp || !epoch || epoch.startTime == null || epoch.endTime == null) return null
+-  const t = new Date(timestamp).getTime()
+-  const start = Number(epoch.startTime)
+-  const end = Number(epoch.endTime)
+-  const duration = end - start
+-  if (!Number.isFinite(t) || duration <= 0)
+-    return typeof epoch.number === 'number' ? epoch.number : null
+-  return epoch.number + Math.floor((t - start) / duration)
++function blockEpoch(height: number | undefined, epoch: Epoch | null | undefined) {
++  const firstHeight = Number(epoch?.firstBlockHeight)
++  return epoch && height != null && firstHeight > 0 && height >= firstHeight ? epoch : null
+ }
+ 
+ function BlocksList({
+@@ -71,33 +65,6 @@ function BlocksList({
+   })
+   const rate = rateQuery.data ?? null
+ 
+-  const epochIndexes = useMemo(() => {
+-    const set = new Set<number>()
+-    for (const block of blocks) {
+-      const index = epochIndexForTimestamp(block?.header?.timestamp, currentEpoch)
+-      if (typeof index === 'number' && Number.isFinite(index)) set.add(index)
+-    }
+-    return [...set]
+-  }, [blocks, currentEpoch])
+-
+-  const epochQueries = useQueries({
+-    queries: epochIndexes.map(index => ({
+-      queryKey: ['epoch', index],
+-      queryFn: () => Api.getEpoch(index),
+-      staleTime: 60_000
+-    }))
+-  })
+-
+-  const epochByIndex = useMemo(() => {
+-    const map = new Map<number, Epoch>()
+-    epochQueries.forEach((query, i) => {
+-      const index = epochIndexes[i]
+-      const epoch = query.data?.epoch
+-      if (typeof index === 'number' && epoch) map.set(index, epoch)
+-    })
+-    return map
+-  }, [epochQueries, epochIndexes])
+-
+   const columns = [
+     {
+       ...columnLayout.height,
+@@ -127,11 +94,14 @@ function BlocksList({
+       filterKey: 'epoch_index',
+       filterType: 'range' as const,
+       cell: ({ header }: any) => {
+-        const index = epochIndexForTimestamp(header?.timestamp, currentEpoch)
+-        if (typeof index !== 'number' || !Number.isFinite(index)) return <NotActive />
+-        const epoch = epochByIndex.get(index)
+-        const label = <span>#{index}</span>
+-        return epoch ? <EpochTooltip epoch={epoch}>{label}</EpochTooltip> : label
++        const epoch = blockEpoch(header?.height, currentEpoch)
++        return epoch ? (
++          <EpochTooltip epoch={epoch}>
++            <span>#{epoch.number}</span>
++          </EpochTooltip>
++        ) : (
++          <NotActive />
++        )
+       }
+     },
+     ...(showValidator
+diff --git a/packages/frontend/src/components/home/DataContractsRating.tsx b/packages/frontend/src/components/home/DataContractsRating.tsx
+index c267eefc3..3bcc1ee94 100644
+--- a/packages/frontend/src/components/home/DataContractsRating.tsx
++++ b/packages/frontend/src/components/home/DataContractsRating.tsx
+@@ -5,6 +5,7 @@ import Link from 'next/link'
+ import * as Api from '../../util/Api'
+ import { Identifier, BigNumber } from '../data'
+ import { DataList } from '../ui/lists'
++import { ErrorMessageBlock } from '../Errors'
+ import RankMark, { placeOf, rankRowClassName } from './RankMark'
+ import { HOME_RICH_LIST_LIMIT } from './listLimits'
+ 
+@@ -30,11 +31,11 @@ export default function DataContractsRating({ enabled = true }: { enabled?: bool
+           items: (res?.resultSet ?? []).slice(0, HOME_RICH_LIST_LIMIT)
+         })
+       )
+-      .catch(() => setState({ loading: false, error: true, items: [] }))
++      .catch(() => setState(s => ({ ...s, loading: false, error: true })))
+   }, [enabled])
+ 
+   const { loading, error, items } = state
+-  const rows = error ? [] : items
++  const rows = items
+ 
+   const columns = [
+     {
+@@ -69,6 +70,7 @@ export default function DataContractsRating({ enabled = true }: { enabled?: bool
+       columns={columns}
+       loading={loading}
+       skeletonCount={HOME_RICH_LIST_LIMIT}
++      beforeBody={error ? <ErrorMessageBlock inline={items.length > 0} /> : undefined}
+       emptyMessage={'No data'}
+       rowHref={(item: any) => `/dataContract/${item.identifier}`}
+       rowKey={(item: any) => item.identifier}
+diff --git a/packages/frontend/src/components/home/HomeLeaders.tsx b/packages/frontend/src/components/home/HomeLeaders.tsx
+index 120bc84eb..9ace18ac5 100644
+--- a/packages/frontend/src/components/home/HomeLeaders.tsx
++++ b/packages/frontend/src/components/home/HomeLeaders.tsx
+@@ -9,6 +9,7 @@ import { findActiveAlias } from '../../util'
+ import { RateTooltip } from '../ui/Tooltips'
+ import RankMark, { placeOf } from './RankMark'
+ import { Skeleton } from './Skeleton'
++import { ErrorMessageBlock } from '../Errors'
+ import { HOME_LEADERS_LIMIT } from './listLimits'
+ import './HomeLeaders.css'
+ 
+@@ -34,7 +35,7 @@ function useRatingList(enabled: boolean, load: () => Promise<any[]>) {
+         if (!cancelled) setState({ loading: false, error: false, items })
+       })
+       .catch(() => {
+-        if (!cancelled) setState({ loading: false, error: true, items: [] })
++        if (!cancelled) setState(s => ({ ...s, loading: false, error: true }))
+       })
+     return () => {
+       cancelled = true
+@@ -449,12 +450,11 @@ export default function HomeLeaders({ rate, enabled = true }: { rate?: any; enab
+               Array.from({ length: HOME_LEADERS_LIMIT }).map((_, i) => (
+                 <Skeleton key={i} className={'HomeLeaders__Skel'} w={'100%'} radius={12} />
+               ))}
+-            {!list.loading && list.error && <div className={'HomeLeaders__Empty'}>No data</div>}
++            {!list.loading && list.error && <ErrorMessageBlock inline={list.items.length > 0} />}
+             {!list.loading && !list.error && list.items.length === 0 && (
+               <div className={'HomeLeaders__Empty'}>{list.empty}</div>
+             )}
+             {!list.loading &&
+-              !list.error &&
+               list.items.map((item: any, i: number) => (
+                 <div key={item.identifier || item.proTxHash || i} role={'listitem'}>
+                   {renderRail(item, i)}
+diff --git a/packages/frontend/src/components/home/IdentityGrowthChart.tsx b/packages/frontend/src/components/home/IdentityGrowthChart.tsx
+index 66e4a9039..39d205846 100644
+--- a/packages/frontend/src/components/home/IdentityGrowthChart.tsx
++++ b/packages/frontend/src/components/home/IdentityGrowthChart.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { ErrorMessageBlock } from '../Errors'
+ import { useState, useEffect, useRef, useId, useMemo, type RefObject } from 'react'
+ 
+ import * as d3 from 'd3'
+@@ -91,7 +92,6 @@ export default function IdentityGrowthChart({
+           ...s,
+           loading: false,
+           error: true,
+-          points: [],
+           range
+         }))
+       })
+@@ -206,8 +206,9 @@ export default function IdentityGrowthChart({
+       </header>
+ 
+       <div ref={wrapRef} className={'IdentityGrowthChart__Plot'}>
+-        {error ? (
+-          <div className={'IdentityGrowthChart__Empty'}>Error loading data</div>
++        {error && points.length > 0 && <ErrorMessageBlock inline />}
++        {error && points.length === 0 ? (
++          <ErrorMessageBlock />
+         ) : loading && !chart ? (
+           <div className={'IdentityGrowthChart__Ghost'}>
+             <Skeleton w={'100%'} h={'70%'} radius={8} />
+diff --git a/packages/frontend/src/components/home/MetricChart.tsx b/packages/frontend/src/components/home/MetricChart.tsx
+index 52ac8ef8f..76319e43a 100644
+--- a/packages/frontend/src/components/home/MetricChart.tsx
++++ b/packages/frontend/src/components/home/MetricChart.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { ErrorMessageBlock } from '../Errors'
+ import { useState, useEffect, useRef, useId, type RefObject } from 'react'
+ import * as d3 from 'd3'
+ import useResizeObserver from '@react-hook/resize-observer'
+@@ -237,7 +238,7 @@ export function MetricChart({
+         setState({ loading: false, error: false, points: pts.slice(s), range })
+       })
+       .catch(() => {
+-        if (!cancelled) setState({ loading: false, error: true, points: [], range })
++        if (!cancelled) setState(s => ({ ...s, loading: false, error: true }))
+       })
+     return () => {
+       cancelled = true
+@@ -316,8 +317,9 @@ export function MetricChart({
+         className={'MetricChart__Plot'}
+         style={fill ? undefined : { height: HEIGHT }}
+       >
+-        {error ? (
+-          <div className={'MetricChart__Empty'}>Error loading data</div>
++        {error && points.length > 0 && <ErrorMessageBlock inline />}
++        {error && points.length === 0 ? (
++          <ErrorMessageBlock />
+         ) : loading && !ready ? (
+           <ChartGhost type={type} />
+         ) : !ready ? (
+diff --git a/packages/frontend/src/components/home/RichestIdentities.tsx b/packages/frontend/src/components/home/RichestIdentities.tsx
+index 25e226a50..95a2aacf2 100644
+--- a/packages/frontend/src/components/home/RichestIdentities.tsx
++++ b/packages/frontend/src/components/home/RichestIdentities.tsx
+@@ -6,6 +6,7 @@ import * as Api from '../../util/Api'
+ import { Identifier, BigNumber } from '../data'
+ import { RateTooltip } from '../ui/Tooltips'
+ import { DataList } from '../ui/lists'
++import { ErrorMessageBlock } from '../Errors'
+ import RankMark, { placeOf, rankRowClassName } from './RankMark'
+ import { HOME_RICH_LIST_LIMIT } from './listLimits'
+ 
+@@ -42,11 +43,11 @@ export default function RichestIdentities({
+         }
+         setState({ loading: false, error: false, items })
+       })
+-      .catch(() => setState({ loading: false, error: true, items: [] }))
++      .catch(() => setState(s => ({ ...s, loading: false, error: true })))
+   }, [enabled, sort.order, sort.order_by])
+ 
+   const { loading, error, items } = state
+-  const rows = error ? [] : items
++  const rows = items
+   const showRank =
+     sort.order === 'desc' && (sort.order_by === 'balance' || sort.order_by === 'tx_count')
+ 
+@@ -107,6 +108,7 @@ export default function RichestIdentities({
+       columns={columns}
+       loading={loading}
+       skeletonCount={HOME_RICH_LIST_LIMIT}
++      beforeBody={error ? <ErrorMessageBlock inline={items.length > 0} /> : undefined}
+       emptyMessage={'No data'}
+       sort={sort}
+       onSortChange={setSort}
+diff --git a/packages/frontend/src/components/home/ShieldedPoolCard.tsx b/packages/frontend/src/components/home/ShieldedPoolCard.tsx
+index 30168637d..8698d555a 100644
+--- a/packages/frontend/src/components/home/ShieldedPoolCard.tsx
++++ b/packages/frontend/src/components/home/ShieldedPoolCard.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { ErrorMessageBlock } from '../Errors'
+ import {
+   useState,
+   useEffect,
+@@ -676,7 +677,7 @@ export default function ShieldedPoolCard({
+       </header>
+ 
+       {pool.error || series.error ? (
+-        <div className={'ShieldedPool__Empty'}>Unable to load pool history</div>
++        <ErrorMessageBlock />
+       ) : (
+         <div className={'ShieldedPool__Body'}>
+           <div
+diff --git a/packages/frontend/src/components/home/TrendingTokens.tsx b/packages/frontend/src/components/home/TrendingTokens.tsx
+index 9c5f1b405..46105badf 100644
+--- a/packages/frontend/src/components/home/TrendingTokens.tsx
++++ b/packages/frontend/src/components/home/TrendingTokens.tsx
+@@ -6,6 +6,7 @@ import * as Api from '../../util/Api'
+ import { getTokenName } from '../../util'
+ import { Identifier, Alias, BigNumber } from '../data'
+ import { DataList } from '../ui/lists'
++import { ErrorMessageBlock } from '../Errors'
+ import RankMark, { placeOf, rankRowClassName } from './RankMark'
+ import { HOME_RICH_LIST_LIMIT } from './listLimits'
+ 
+@@ -45,11 +46,11 @@ export default function TrendingTokens({ enabled = true }: { enabled?: boolean }
+         }
+         setState({ loading: false, error: false, items: unique })
+       })
+-      .catch(() => setState({ loading: false, error: true, items: [] }))
++      .catch(() => setState(s => ({ ...s, loading: false, error: true })))
+   }, [enabled])
+ 
+   const { loading, error, items } = state
+-  const rows = error ? [] : items
++  const rows = items
+ 
+   const columns = [
+     {
+@@ -91,6 +92,7 @@ export default function TrendingTokens({ enabled = true }: { enabled?: boolean }
+       columns={columns}
+       loading={loading}
+       skeletonCount={HOME_RICH_LIST_LIMIT}
++      beforeBody={error ? <ErrorMessageBlock inline={items.length > 0} /> : undefined}
+       emptyMessage={'No data'}
+       rowHref={(item: any) => `/token/${item.tokenIdentifier}`}
+       rowKey={(item: any, i?: number) => `${item.tokenIdentifier}-${i}`}
+diff --git a/packages/frontend/src/components/home/TxActivityChart.tsx b/packages/frontend/src/components/home/TxActivityChart.tsx
+index e29b10f2f..b3cbe86b7 100644
+--- a/packages/frontend/src/components/home/TxActivityChart.tsx
++++ b/packages/frontend/src/components/home/TxActivityChart.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { ErrorMessageBlock } from '../Errors'
+ import { useState, useEffect, useRef, useId, useMemo, type RefObject } from 'react'
+ 
+ import * as d3 from 'd3'
+@@ -81,7 +82,7 @@ export default function TxActivityChart({
+         setState({ loading: false, error: false, points: pts.slice(s), range })
+       })
+       .catch(() => {
+-        if (!cancelled) setState({ loading: false, error: true, points: [], range })
++        if (!cancelled) setState(s => ({ ...s, loading: false, error: true }))
+       })
+     return () => {
+       cancelled = true
+@@ -175,8 +176,9 @@ export default function TxActivityChart({
+       </header>
+ 
+       <div ref={wrapRef} className={'TxActivityChart__Plot'}>
+-        {error ? (
+-          <div className={'TxActivityChart__Empty'}>Error loading data</div>
++        {error && points.length > 0 && <ErrorMessageBlock inline />}
++        {error && points.length === 0 ? (
++          <ErrorMessageBlock />
+         ) : loading && !chart ? (
+           <div className={'TxActivityChart__Ghost'}>
+             {Array.from({ length: 16 }).map((_, i) => (
+diff --git a/packages/frontend/src/components/home/TxTypesBar.tsx b/packages/frontend/src/components/home/TxTypesBar.tsx
+index 7b480fc9e..06df5fd83 100644
+--- a/packages/frontend/src/components/home/TxTypesBar.tsx
++++ b/packages/frontend/src/components/home/TxTypesBar.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { ErrorMessageBlock } from '../Errors'
+ import { useState, useEffect, useMemo } from 'react'
+ import Link from 'next/link'
+ 
+@@ -81,7 +82,7 @@ export default function TxTypesBar({ enabled = true }) {
+           setState({ loading: false, error: false, items: Array.isArray(res) ? res : [], range })
+       })
+       .catch(() => {
+-        if (!cancelled) setState({ loading: false, error: true, items: [], range })
++        if (!cancelled) setState(s => ({ ...s, loading: false, error: true }))
+       })
+     return () => {
+       cancelled = true
+@@ -173,6 +174,7 @@ export default function TxTypesBar({ enabled = true }) {
+       </header>
+ 
+       <div className={'TxTypesBar__Body'}>
++        {state.error && <ErrorMessageBlock inline={state.items.length > 0} />}
+         {state.loading ? (
+           <div className={'TxTypesBar__Stack'}>
+             <Skeleton w={'100%'} h={'18px'} radius={9} />
+@@ -182,7 +184,7 @@ export default function TxTypesBar({ enabled = true }) {
+               ))}
+             </div>
+           </div>
+-        ) : state.error || !total ? (
++        ) : !total ? (
+           <div className={'TxTypesBar__Empty'}>No data</div>
+         ) : (
+           <div
+diff --git a/packages/frontend/src/components/layout/IndexingBanner.tsx b/packages/frontend/src/components/layout/IndexingBanner.tsx
+new file mode 100644
+index 000000000..88cde0b5e
+--- /dev/null
++++ b/packages/frontend/src/components/layout/IndexingBanner.tsx
+@@ -0,0 +1,65 @@
++'use client'
++
++import { useEffect, useState } from 'react'
++import * as Api from '../../util/Api'
++import type { Status } from '../../types'
++
++const STALE_MS = 30 * 60 * 1000
++const POLL_MS = 60 * 1000
++
++export default function IndexingBanner() {
++  const [status, setStatus] = useState<Status | null>(null)
++
++  useEffect(() => {
++    let alive = true
++    let timer: ReturnType<typeof setTimeout> | undefined
++    const load = () => {
++      Api.getStatus()
++        .then(res => {
++          if (alive) setStatus(res)
++        })
++        .catch(() => {})
++        .finally(() => {
++          if (alive) timer = setTimeout(load, POLL_MS)
++        })
++    }
++    load()
++    return () => {
++      alive = false
++      if (timer) clearTimeout(timer)
++    }
++  }, [])
++
++  const height = status?.api?.block?.height
++  const timestamp = status?.api?.block?.timestamp
++  if (height === undefined || height === null || !timestamp) return null
++
++  const indexedAt = new Date(timestamp)
++  const stale = Date.now() - indexedAt.getTime() > STALE_MS
++  const syncing = status?.indexer?.status === 'syncing'
++  if (!stale && !syncing) return null
++
++  return (
++    <div
++      role="status"
++      style={{
++        position: 'fixed',
++        left: 0,
++        right: 0,
++        bottom: 0,
++        zIndex: 1000,
++        padding: '10px 16px',
++        background: '#5c4413',
++        borderTop: '1px solid #a77b1f',
++        color: '#fff4dc',
++        fontSize: '14px',
++        lineHeight: 1.45,
++        textAlign: 'center'
++      }}
++    >
++      <strong>Still indexing.</strong> This explorer has processed blocks up to #
++      {Number(height).toLocaleString('en-US')} ({indexedAt.toUTCString()}). Newer blocks,
++      transactions and balances will appear as it catches up to the chain tip.
++    </div>
++  )
++}
+diff --git a/packages/frontend/src/components/layout/RootComponent.tsx b/packages/frontend/src/components/layout/RootComponent.tsx
+index da0fc330b..8feca9762 100644
+--- a/packages/frontend/src/components/layout/RootComponent.tsx
++++ b/packages/frontend/src/components/layout/RootComponent.tsx
+@@ -14,6 +14,7 @@ import {
+ } from 'src/contexts'
+ import Background from './Background'
+ import Navbar from './navbar/Navbar'
++import IndexingBanner from './IndexingBanner'
+ 
+ const Footer = dynamic(() => import('./footer'), { ssr: false })
+ 
+@@ -33,6 +34,7 @@ export default function RootComponent({ children }: RootComponentProps) {
+                   <Background />
+                   <BreadcrumbsProvider>
+                     <Navbar />
++                    <IndexingBanner />
+                     <main>{children}</main>
+                   </BreadcrumbsProvider>
+                   <Footer />
+diff --git a/packages/frontend/src/components/layout/navbar/Dropdown.tsx b/packages/frontend/src/components/layout/navbar/Dropdown.tsx
+index 5397de453..5a52cf816 100644
+--- a/packages/frontend/src/components/layout/navbar/Dropdown.tsx
++++ b/packages/frontend/src/components/layout/navbar/Dropdown.tsx
+@@ -1,5 +1,6 @@
+ 'use client'
+ 
++import { usePathname } from 'next/navigation'
+ import type { NetworkOption } from '../../../constants/networks'
+ import './NetworkSelect.css'
+ 
+@@ -9,11 +10,14 @@ interface DropdownProps {
+ }
+ 
+ function Dropdown({ active, data }: DropdownProps) {
++  const pathname = usePathname()
+   return (
+     <div className={'InternalNavigation'}>
+       {(data ?? []).map(item => {
+         const isActive = active === item.name
+         const href = item.explorerBaseUrl
++          ? `${item.explorerBaseUrl.replace(/\/$/, '')}${pathname}`
++          : undefined
+         const className =
+           'InternalNavigation__Item' +
+           (isActive ? ' is-active' : '') +
+diff --git a/packages/frontend/src/components/search/GlobalSearchInput.tsx b/packages/frontend/src/components/search/GlobalSearchInput.tsx
+index ec22a15d7..60e9acc57 100644
+--- a/packages/frontend/src/components/search/GlobalSearchInput.tsx
++++ b/packages/frontend/src/components/search/GlobalSearchInput.tsx
+@@ -1,12 +1,13 @@
+ 'use client'
+ 
+-import { useState, useEffect } from 'react'
++import { useState, useEffect, useRef } from 'react'
+ import type { LoadableState } from '../../types/common'
+ import * as Api from '../../util/Api'
+ import { useDebounce } from '../../hooks'
+ import { useRouter } from 'next/navigation'
+ import type { SearchResultsData } from './SearchResultsList'
+ import type { SearchCategory } from './constants'
++import { getFirstResultUrl } from './getFirstResultUrl'
+ import './GlobalSearchInput.css'
+ 
+ function filterResultByCategories(
+@@ -43,6 +44,7 @@ function GlobalSearchInput({
+   onFocusChange
+ }: GlobalSearchInputProps) {
+   const [searchQuery, setSearchQuery] = useState('')
++  const [resultsQuery, setResultsQuery] = useState('')
+   const [searchResults, setSearchResults] = useState<LoadableState<SearchResultsData>>({
+     data: {},
+     loading: false,
+@@ -50,8 +52,10 @@ function GlobalSearchInput({
+   })
+   const debouncedQuery = useDebounce(searchQuery, 200)
+   const router = useRouter()
++  const searchGen = useRef(0)
+ 
+   const search = (query: string) => {
++    const gen = ++searchGen.current
+     if (query?.length === 0) {
+       setSearchResults({ data: {}, loading: false, error: false })
+       return
+@@ -61,6 +65,8 @@ function GlobalSearchInput({
+ 
+     Api.search(query)
+       .then(res => {
++        if (gen !== searchGen.current) return
++        setResultsQuery(query)
+         const data = res as SearchResultsData
+         if (categoryFilters?.length > 0) {
+           const filteredRes = filterResultByCategories(data, categoryFilters)
+@@ -70,9 +76,10 @@ function GlobalSearchInput({
+ 
+         setSearchResults({ data, loading: false, error: false })
+       })
+-      .catch(err =>
+-        setSearchResults({ data: err as SearchResultsData, loading: false, error: true })
+-      )
++      .catch(() => {
++        if (gen !== searchGen.current) return
++        setSearchResults({ data: {}, loading: false, error: true })
++      })
+   }
+ 
+   useEffect(() => {
+@@ -85,64 +92,24 @@ function GlobalSearchInput({
+     if (forceValue !== undefined) setSearchQuery(forceValue)
+   }, [forceValue])
+ 
+-  const getFirstResultUrl = (): string | null => {
+-    const data = searchResults.data
+-
+-    if (!data || Object.keys(data).length === 0) return null
+-
+-    const firstCategory = (Object.keys(data) as SearchCategory[]).find(
+-      category => (data[category]?.length ?? 0) > 0
+-    )
+-
+-    if (firstCategory && (data[firstCategory]?.length ?? 0) > 0) {
+-      const firstItem = data[firstCategory]![0] as Record<string, unknown>
+-
+-      switch (firstCategory) {
+-        case 'identities':
+-          return `/identity/${(firstItem as { identifier?: string }).identifier}`
+-        case 'blocks': {
+-          const header = (firstItem as { header?: { hash?: string } }).header
+-          return `/block/${header?.hash}`
+-        }
+-        case 'transactions':
+-          return `/transaction/${(firstItem as { hash?: string }).hash}`
+-        case 'dataContracts':
+-          return `/dataContract/${(firstItem as { identifier?: string }).identifier}`
+-        case 'documents':
+-          return `/document/${(firstItem as { identifier?: string }).identifier}`
+-        case 'validators':
+-          return `/validator/${(firstItem as { proTxHash?: string }).proTxHash}`
+-        case 'tokens':
+-          return `/token/${(firstItem as { identifier?: string }).identifier}`
+-        case 'platformAddresses':
+-          return `/platformAddress/${(firstItem as { bech32mAddress?: string }).bech32mAddress}`
+-        default:
+-          return null
+-      }
+-    }
+-
+-    return null
+-  }
+-
+   const handleKeyPress = (event: React.KeyboardEvent<HTMLInputElement>) => {
+     if (typeof onFocusChange === 'function') onFocusChange(true)
+ 
+     if (event.key === 'Enter') {
+-      if (!searchResults.data || Object.keys(searchResults.data).length === 0) {
+-        return search(searchQuery)
++      event.preventDefault()
++      if (navigateToFirstResult) {
++        const url =
++          !searchResults.loading && !searchResults.error && resultsQuery === searchQuery
++            ? getFirstResultUrl(searchResults.data)
++            : null
++        router.push(url || `/search?query=${encodeURIComponent(searchQuery.trim())}`)
++        onFocusChange?.(false)
++        return
+       }
++      if (!getFirstResultUrl(searchResults.data)) return search(searchQuery)
+ 
+       if (typeof onEnter === 'function') {
+-        return onEnter(searchResults.data)
+-      }
+-
+-      if (navigateToFirstResult) {
+-        const url = getFirstResultUrl()
+-
+-        if (url) {
+-          router.push(url)
+-          if (typeof onFocusChange === 'function') onFocusChange(false)
+-        }
++        return onEnter(searchResults.data || {})
+       }
+     }
+   }
+@@ -159,7 +126,7 @@ function GlobalSearchInput({
+         type={'search'}
+         placeholder={placeholder || 'Search...'}
+         onChange={handleSearchInput}
+-        onKeyPress={handleKeyPress}
++        onKeyDown={handleKeyPress}
+         className={'GlobalSearchInput__Field'}
+       />
+       <button
+diff --git a/packages/frontend/src/components/search/getFirstResultUrl.ts b/packages/frontend/src/components/search/getFirstResultUrl.ts
+new file mode 100644
+index 000000000..f91a29d00
+--- /dev/null
++++ b/packages/frontend/src/components/search/getFirstResultUrl.ts
+@@ -0,0 +1,39 @@
++import type { SearchResultsData } from './SearchResultsList'
++import type { SearchCategory } from './constants'
++
++export const getFirstResultUrl = (data: SearchResultsData | null | undefined): string | null => {
++  if (!data || Object.keys(data).length === 0) return null
++
++  const firstCategory = (Object.keys(data) as SearchCategory[]).find(
++    category => (data[category]?.length ?? 0) > 0
++  )
++
++  if (firstCategory && (data[firstCategory]?.length ?? 0) > 0) {
++    const firstItem = data[firstCategory]![0] as Record<string, unknown>
++
++    switch (firstCategory) {
++      case 'identities':
++        return `/identity/${(firstItem as { identifier?: string }).identifier}`
++      case 'blocks': {
++        const header = (firstItem as { header?: { hash?: string } }).header
++        return `/block/${header?.hash}`
++      }
++      case 'transactions':
++        return `/transaction/${(firstItem as { hash?: string }).hash}`
++      case 'dataContracts':
++        return `/dataContract/${(firstItem as { identifier?: string }).identifier}`
++      case 'documents':
++        return `/document/${(firstItem as { identifier?: string }).identifier}`
++      case 'validators':
++        return `/validator/${(firstItem as { proTxHash?: string }).proTxHash}`
++      case 'tokens':
++        return `/token/${(firstItem as { identifier?: string }).identifier}`
++      case 'platformAddresses':
++        return `/platformAddress/${(firstItem as { bech32mAddress?: string }).bech32mAddress}`
++      default:
++        return null
++    }
++  }
++
++  return null
++}
+diff --git a/packages/frontend/src/util/Api.ts b/packages/frontend/src/util/Api.ts
+index f0f9f91fc..238c4ef50 100644
+--- a/packages/frontend/src/util/Api.ts
++++ b/packages/frontend/src/util/Api.ts
+@@ -47,11 +47,31 @@ const fetchWrapper = (url: string, options: RequestInit): Promise<Response> => {
+ 
+ const call = async <T>(path: string, method: HttpMethod, body?: unknown): Promise<T> => {
+   try {
+-    const response = await fetchWrapper(`${BASE_URL}/${path}`, {
+-      method,
+-      headers: body ? { 'content-type': 'application/json' } : undefined,
+-      body: body ? JSON.stringify(body) : undefined
+-    })
++    const retryable = method === 'GET' && path.split('?')[0].replace(/^\//, '') !== 'status'
++    const delays = [500, 1500]
++    let response: Response
++    for (let attempt = 0; ; attempt++) {
++      try {
++        response = await fetchWrapper(`${BASE_URL}/${path}`, {
++          method,
++          headers: body ? { 'content-type': 'application/json' } : undefined,
++          body: body ? JSON.stringify(body) : undefined
++        })
++      } catch (error) {
++        if (!retryable || attempt >= delays.length) throw error
++        await new Promise(resolve => setTimeout(resolve, delays[attempt] + Math.random() * 100))
++        continue
++      }
++      if (
++        !retryable ||
++        attempt >= delays.length ||
++        ![500, 502, 503, 504].includes(response.status)
++      ) {
++        break
++      }
++      await response.body?.cancel()
++      await new Promise(resolve => setTimeout(resolve, delays[attempt] + Math.random() * 100))
++    }
+ 
+     if (response.status === 200) {
+       return response.json() as Promise<T>
+@@ -857,7 +877,7 @@ const getRate = (): Promise<Rate> => {
+ // Response shape is not yet documented in this PR — type it precisely in a
+ // follow-up after a valid query returns a populated payload.
+ const search = (query: string): Promise<unknown> => {
+-  return call<unknown>(`search?query=${query}`, 'GET')
++  return call<unknown>(`search?query=${encodeURIComponent(query)}`, 'GET')
+ }
+ 
+ // Response shape is not yet documented in this PR — type it precisely in a
+-- 
+2.53.0
+

@@ -1,0 +1,21 @@
+# The Explorer's indexer. Upstream's packages/indexer/Dockerfile with two
+# differences: a release build (upstream ships the debug binary, 316 MB
+# against 24 MB), and a command, so that the image starts the indexer by
+# itself (upstream's image has none). Context: packages/indexer.
+ARG BUILD_IMAGE
+ARG RUN_IMAGE
+FROM ${BUILD_IMAGE} AS build
+
+RUN apk add --no-cache git cmake clang openssl openssl-dev openssl-libs-static build-base protobuf-dev
+WORKDIR /app
+COPY Cargo.lock /app
+COPY Cargo.toml /app
+COPY src /app/src
+COPY migrations /app/migrations
+RUN cargo build --release --locked
+
+FROM ${RUN_IMAGE} AS indexer
+WORKDIR /app
+COPY --from=build /app/target/release/indexer /app
+COPY migrations /app/migrations
+CMD ["/app/indexer"]
