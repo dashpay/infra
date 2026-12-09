@@ -122,12 +122,27 @@ aws codebuild start-build --project-name platform-explorer-images
 
 Add `--environment-variables-override name=IMAGES,value=frontend` to build one
 image only. The log is in CloudWatch, `/aws/codebuild/platform-explorer-images`,
-and ends with the tags and digests of what was built. A whole build takes
-about an hour, most of it the indexer.
+and ends with the tags and digests of what was built. A build of all four
+images took nine minutes on 2026-12-09.
 
-Nothing starts a build by itself and nothing moves a host to a new image:
-on the host, pull the image, tag it with the local name and recreate that one
-service (the runbook has the steps).
+Nothing starts a build by itself and nothing moves a host to a new image.
+On the host, as root:
+
+```sh
+pe-set-image api 277cbc7c --try-only     # pull it, run it beside the live one, change nothing
+pe-set-image api 277cbc7c                # the same, then swap it in
+pe-set-image api --rollback              # back to the image before
+```
+
+and likewise for `indexer` and `frontend` (whose tag is given without the
+network). The script (`files/explorer/pe-set-image`) keeps the image it
+replaces as `<local name>-prev` and recreates that one service only. It does
+not run database migrations.
+
+Both hosts run the pipeline's images since 2026-12-09. Compared with the
+hand-built ones they replaced: the API's files are the same byte for byte,
+the indexer binary differs by 5 KB in 24 MB with the same 84 migrations, and
+each site's API gave the same answers as before on the same requests.
 
 Two secrets exist on each host and nowhere else: the database password and
 the Explorer's Core RPC password, in `/opt/pe-prod/.secrets` (root only),
@@ -204,7 +219,9 @@ through SSM, as root:
 2. `node-setup.sh <network>`. The node syncs from the network: Core first,
    then Platform from its first block.
 3. `install.sh <network>`.
-4. Load the three images, restore the newest dump from
+4. Pull the three images from the registry and give them their local names
+   (`pe-set-image` does both once a service runs; for the first start, `docker
+   pull` and `docker tag` by hand), restore the newest dump from
    `s3://dash-platform-explorer-backups-854439639386/dumps/<network>/` into
    Postgres (`cd /opt/pe-prod && docker compose up -d postgres`, then
    `pg_restore`), and start the rest once the node is at the tip:
@@ -213,10 +230,8 @@ through SSM, as root:
 What would be lost with a host: nothing that cannot be had again. The chain
 comes from the network, the database from the dump (or, slowly, from the
 indexer reading the chain from the first block), the certificates from Let's
-Encrypt. The images are the exception: they exist on the hosts only. If both
-hosts are lost, the API and the indexer have to be built again from
-`pshenmic/platform-explorer`, and the frontend from that plus the local
-patch.
+Encrypt, the images from the registry (and the registry from a build:
+"Platform Explorer images" above).
 
 The addresses stay (`prevent_destroy`), so nothing in `dashhq.org` changes.
 

@@ -27,6 +27,9 @@ install -m 0644 "$here/Caddyfile" /opt/pe-prod/Caddyfile
 )
 mv /opt/pe-prod/.env.new /opt/pe-prod/.env
 
+# Moving a service to an image from the registry.
+install -m 0755 "$here/pe-set-image" /usr/local/sbin/pe-set-image
+
 # The nightly database dump.
 install -m 0755 "$here/pe-db-backup" /usr/local/sbin/pe-db-backup
 install -m 0755 "$here/pe-db-restore-test" /usr/local/sbin/pe-db-restore-test
