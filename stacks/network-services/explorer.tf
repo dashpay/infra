@@ -33,18 +33,20 @@ locals {
   # host answers on it, and write it here: the plan must then show the two
   # AAAA records of that network and no change to the instance. Never
   # change an address that is written here: that replaces the host.
+  # Both were written on 2026-12-09, after each host answered on its
+  # address from outside under all four of its names.
   explorers = {
     testnet = {
       zone          = "us-west-2a"
       instance_type = "t3.large"
       disk          = 100
-      ipv6          = null
+      ipv6          = "2600:1f14:89f:9f00:d147:1db7:12af:8f16"
     }
     mainnet = {
       zone          = "us-west-2b"
       instance_type = "t3.xlarge"
       disk          = 200
-      ipv6          = null
+      ipv6          = "2600:1f14:89f:9f01:c8b5:246b:26bb:7f6b"
     }
   }
 
