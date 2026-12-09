@@ -153,8 +153,10 @@ resource "aws_codebuild_project" "explorer_images" {
   description  = "Builds the Platform Explorer's images and pushes them to ECR (stacks/network-services in dashpay/infra)"
   service_role = aws_iam_role.explorer_images.arn
 
-  # The indexer is a Rust build from nothing: most of an hour.
-  build_timeout = 120
+  # Nine minutes for all four images on 2026-12-09, on this size of
+  # machine. The API's build waits ten minutes between attempts when its
+  # download from GitHub is refused, twice at most.
+  build_timeout = 60
 
   concurrent_build_limit = 1
 
