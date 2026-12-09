@@ -218,6 +218,21 @@ resource "aws_iam_user_policy" "gitlab_runner_s3_cache" {
 # security groups, and no other mainnet host (the quorum list's Core
 # backend and the DNS seeders among them). Tested from the worker on
 # 2026-12-04, with dry runs for everything that would change something.
+#
+# And the two Platform Explorer hosts (stacks/network-services,
+# explorer.tf; since 2026-12-09, the owner's decision: "the worker VM
+# needs access to both"). The worker keeps the Explorer sites updated with
+# every network upgrade. It did that on two DigitalOcean droplets, where
+# it had a login with sudo; these hosts replace them, and SSM is the only
+# way in. So, on those two instances:
+#   - shell commands through SSM, as root. One of the two is a mainnet
+#     host: a full node that serves only the Explorer beside it, not a
+#     masternode and nothing other services depend on;
+#   - writing objects under `transfer/` in the Explorer's bucket, which is
+#     how an image or a frontend build gets to a host (the host reads it
+#     with its own role). Writing only: the worker cannot read the bucket,
+#     and the database dumps under `dumps/` are the hosts' own.
+# No stop or start, no instance type, no tags.
 data "aws_iam_policy_document" "infraclaw_worker" {
   statement {
     sid = "Look"
@@ -317,6 +332,28 @@ data "aws_iam_policy_document" "infraclaw_worker" {
       "arn:aws:ec2:us-west-2:854439639386:instance/i-073cce4ac3c49b6f6",
       "arn:aws:ec2:us-east-1:854439639386:instance/i-03b4a78195dd8b42e",
     ]
+  }
+
+  # The Platform Explorer hosts (stacks/network-services). If a host is
+  # replaced, its new id goes here. The document is the same one as above;
+  # it is named again so that this statement stands by itself.
+  statement {
+    sid     = "RunCommandsOnExplorerHosts"
+    actions = ["ssm:SendCommand"]
+    resources = [
+      "arn:aws:ssm:us-west-2::document/AWS-RunShellScript",
+      "arn:aws:ec2:us-west-2:854439639386:instance/i-04e1a11a3cc2be1db",
+      "arn:aws:ec2:us-west-2:854439639386:instance/i-0b9b8a7e9df45cf5d",
+    ]
+  }
+
+  statement {
+    sid = "HandFilesToExplorerHosts"
+    actions = [
+      "s3:AbortMultipartUpload",
+      "s3:PutObject",
+    ]
+    resources = ["arn:aws:s3:::dash-platform-explorer-backups-854439639386/transfer/*"]
   }
 
   statement {
