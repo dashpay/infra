@@ -65,6 +65,12 @@ dm "config set externalIp $ip" >/dev/null
 # preset's port), which is Caddy's.
 dm "config set platform.gateway.listeners.dapiAndDrive.host 127.0.0.1" >/dev/null
 dm "config set platform.gateway.listeners.dapiAndDrive.port 1443" >/dev/null
+# No rate limiter on that gateway. Its limit is per caller (150 requests a
+# minute by default), and the only caller is the Explorer's API, so every
+# visitor of the site would share one allowance: the API then answers
+# 500 "rate limited" in any busy minute. The listener is on loopback, so the
+# limiter protects nothing.
+dm "config set platform.gateway.rateLimiter.enabled false" >/dev/null
 
 # The gateway (envoy) does not start without a certificate and key, even
 # with its listener on loopback. They must exist before the first start:
