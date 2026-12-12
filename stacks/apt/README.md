@@ -155,10 +155,19 @@ One OpenPGP key, used for nothing else, made on 2026-11-25:
 | | Fingerprint | Expires |
 |---|---|---|
 | Primary (certifies only) | `A5F9 0926 475E F253 46DC  E268 36EF 5BF8 53D1 00FE` | 2027-11-25 |
-| Signing subkey, online | `94E1 AA92 32F7 10AF 5140  0D22 42D0 7EC5 97C9 2A74` | 2027-11-25 |
-| Signing subkey, standby | `51C0 AF25 3270 F3DA CE9F  4007 8A30 392F 222E 0ACC` | 2027-11-25 |
+| Signing subkey, online (the standby until 2026-12-12) | `51C0 AF25 3270 F3DA CE9F  4007 8A30 392F 222E 0ACC` | 2027-11-25 |
+| Signing subkey, standby (made 2026-12-12) | `DC18 F6BC A9E1 8230 382A  5DE8 DB2B E49D 413A FC33` | 2027-11-25 |
 
 `Dashmate APT repository <infrastructure@dash.org>`
+
+**Withdrawn: `94E1 AA92 32F7 10AF 5140  0D22 42D0 7EC5 97C9 2A74`**, the online
+subkey until 2026-12-12. It was revoked that day as compromised and taken out
+of the keyring, and nothing is signed with it since. A host whose keyring is
+older still accepts it: the keyring of a dashmate package built before the
+change, and a copy fetched by hand before 2026-12-12. Such a host gets the
+keyring without it from the first dashmate release that ships it, or by
+fetching `/dashmate/dashmate-archive-keyring.gpg` again (sha256
+`125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0`).
 
 - **The primary key** certifies only. It is never in AWS or GitHub; the head
   of infrastructure holds it, together with the standby subkey.
@@ -178,6 +187,17 @@ apt has no revocation. A host trusts exactly the keyring file it has, so:
   leaked subkey in the next dashmate release, and announce it. Until a host
   installs that release, the leaked subkey can still sign for it, to anyone
   who can also put themselves between that host and the repository.
+  Done once, on 2026-12-12. Three things that run showed:
+  - The order is fixed. The publisher refuses to run when what is published
+    does not verify with its keyring, so every suite has to be signed with
+    the standby before the keyring without the leaked subkey is applied.
+  - A run leaves a suite alone that it signed less than
+    `MIN_RESIGN_AGE_HOURS` (12) ago. After the standby is in the secret, the
+    first run that signs everything with it is one that starts 12 hours
+    after the last signing, at the latest the daily one.
+  - The new standby is in no host's keyring until that release is out. Do
+    not sign with it before then: a host with the older keyring answers
+    `NO_PUBKEY`.
 - **Before the key expires:** extend the primary's and the subkeys' expiry,
   commit the new keyring here and hand it to the platform side at least
   three months ahead (by 2027-08-25 for this key), so that it reaches hosts
