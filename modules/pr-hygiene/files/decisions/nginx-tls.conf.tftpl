@@ -1,0 +1,72 @@
+# Decisions service: the HTTPS side.
+# Installed as /etc/nginx/conf.d/decisions-tls.conf by decisions-tls, once
+# the certificate exists. The server that refuses a TLS client naming
+# neither service is in pr-hygiene-tls.conf.
+
+server {
+    # HTTP/1.1 only, as for the PR Hygiene service; its file says why.
+    listen 443 ssl;
+    server_name ${hostname};
+    server_tokens off;
+
+    ssl_certificate     /etc/letsencrypt/live/${hostname}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${hostname}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:dec_tls:10m;
+    ssl_session_timeout 1h;
+    ssl_session_tickets off;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Client addresses are in this log, so it is kept for 14 days only
+    # (Ubuntu's logrotate rule for nginx: daily, rotate 14).
+    access_log /var/log/nginx/decisions.access.log dec;
+
+    # Slow and idle connections.
+    client_header_timeout 10s;
+    client_body_timeout   30s;
+    send_timeout          30s;
+    keepalive_timeout     2m;
+
+    # Each open app holds one change stream; a team behind one address fits.
+    limit_conn dec_conn 40;
+    limit_conn_status 429;
+
+    # The same limit as the service's DECISIONS_BODY_LIMIT (2097152 bytes).
+    client_max_body_size 2m;
+
+    # Host and Origin pass through as the client sent them, as sign-in needs.
+    # X-Forwarded-For is replaced, never added to: the service believes its
+    # last entry (DECISIONS_TRUSTED_PROXY) for its own rate limits.
+    proxy_http_version    1.1;
+    proxy_set_header      Host $host;
+    proxy_set_header      Connection "";
+    proxy_set_header      X-Forwarded-For $remote_addr;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout    35s;
+    # The service ends a request at 30 s itself.
+    proxy_read_timeout    35s;
+
+    # The change stream (server-sent events): passed on as it comes, never
+    # buffered. The service sends a keep-alive every 15 seconds and ends a
+    # stream after an hour; the timeout is the time allowed between two
+    # reads from it.
+    location = /api/v1/stream {
+        proxy_buffering    off;
+        proxy_read_timeout 5m;
+        proxy_pass http://dec_service;
+    }
+
+    # GitHub's one-time code arrives in this request's query string. nginx
+    # writes the whole request line into its error log when a request fails,
+    # so this location has no error log.
+    location = /auth/callback {
+        error_log /dev/null crit;
+        proxy_pass http://dec_service;
+    }
+
+    # Everything else: the API, sign-in and the web page.
+    location / {
+        proxy_pass http://dec_service;
+    }
+}

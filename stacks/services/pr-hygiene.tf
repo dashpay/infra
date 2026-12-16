@@ -32,6 +32,14 @@ module "pr_hygiene" {
   github_oidc_provider_arn = data.aws_iam_openid_connect_provider.github.arn
   github_repository        = "dashpay/stale_prs_are_bad"
   github_environment       = "production"
+
+  # The decisions service (dashpay/pr-status-viewer) shares this host; see
+  # modules/pr-hygiene/decisions.tf and this stack's README. Browser sign-in
+  # and deploys from the service's own repository are off until their
+  # prerequisites exist: add signin_client_id and github_repository then.
+  decisions = {
+    hostname = "decisions.${aws_route53_zone.services.name}"
+  }
 }
 
 output "pr_hygiene" {
@@ -47,4 +55,9 @@ output "pr_hygiene" {
     backup_bucket   = module.pr_hygiene.backup_bucket
     data_volume_id  = module.pr_hygiene.data_volume_id
   }
+}
+
+output "decisions" {
+  description = "What the decisions service's operators need to know."
+  value       = module.pr_hygiene.decisions
 }

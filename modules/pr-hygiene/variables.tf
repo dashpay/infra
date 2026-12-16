@@ -51,6 +51,59 @@ variable "backup_retention_days" {
   }
 }
 
+variable "decisions" {
+  description = <<-EOT
+    The decisions service (dashpay/pr-status-viewer), run on this host beside
+    the PR Hygiene service. Null leaves it off.
+
+    hostname: its public host name, in the same zone.
+    image_repository: where its image is pulled from, by digest. Must be
+      readable without a login.
+    signin_client_id: the client id of the sign-in GitHub App (not its
+      numeric App id). Null leaves browser sign-in off; the service is then
+      used with device tokens only. Set it only once the parameter below
+      holds the App's client secret: with sign-in on, the service does not
+      start without it.
+    signin_secret_parameter: the SecureString parameter with that secret.
+      Made by hand, so the secret is in no Terraform state.
+    backup_retention_days: days a daily copy of the register is kept.
+    github_repository, github_environment: a job in this environment of this
+      repository may run the deploy document. Null leaves that off, and
+      deploys are run by an operator. Set it only once the environment
+      exists and is restricted (decisions.tf says why).
+  EOT
+  type = object({
+    hostname                = string
+    image_repository        = optional(string, "ghcr.io/dashpay/decisions-service")
+    signin_client_id        = optional(string)
+    signin_secret_parameter = optional(string, "/decisions/signin-client-secret")
+    backup_retention_days   = optional(number, 90)
+    github_repository       = optional(string)
+    github_environment      = optional(string, "production")
+  })
+  default = null
+
+  validation {
+    condition     = var.decisions == null ? true : can(regex("^[a-z0-9][a-z0-9./_-]*$", var.decisions.image_repository))
+    error_message = "image_repository is a registry path in lower case with no tag and no digest, such as ghcr.io/dashpay/decisions-service."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : can(regex("^/[A-Za-z0-9_./-]+$", var.decisions.signin_secret_parameter))
+    error_message = "signin_secret_parameter is a parameter name that starts with a slash."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.signin_client_id == null ? true : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", var.decisions.signin_client_id))
+    error_message = "signin_client_id is a GitHub App client id."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.backup_retention_days >= 7 && var.decisions.backup_retention_days <= 395
+    error_message = "backup_retention_days: between 7 and 395 days."
+  }
+}
+
 variable "github_oidc_provider_arn" {
   type = string
 }
