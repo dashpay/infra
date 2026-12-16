@@ -1,7 +1,7 @@
 # services
 
-The `dash-services` VPC, the `services.dash.org` zone and the PR Hygiene
-service (#90).
+The `dash-services` VPC, the `services.dash.org` zone, the PR Hygiene
+service (#90) and, on the same host, the decisions service.
 
 ## PR Hygiene service
 
@@ -73,3 +73,126 @@ query strings and no headers. HTTP/2 is off for now; the file says why.
 - **Alerting** on `/readyz` and on stale data.
 - **Stage 2** (the worker): a second container with no port, its own volume
   and a GitHub App key.
+
+## Decisions service
+
+`https://decisions.services.dash.org`. The code is in
+[`dashpay/pr-status-viewer`, `crates/decisions-service`](https://github.com/dashpay/pr-status-viewer/tree/master/crates/decisions-service);
+its README section "Decisions service" says what the service is and how its
+own commands work.
+
+It runs on the PR Hygiene host, as a second service
+(`modules/pr-hygiene/decisions.tf`, switched on by `decisions = { … }` in
+`pr-hygiene.tf`). The two share the instance, nginx, the address, the data
+volume and the backup bucket. So a change to either one's host files
+replaces the instance and takes both down for a few minutes.
+
+That repository's own `deploy/ec2/` folder is not used: it sets up a whole
+machine with Caddy on ports 80 and 443. What is kept from it is how the
+container is run (read-only, no capabilities, uid 65532, the client secret
+as a file in memory).
+
+### What is where on the host
+
+| Path | What |
+|---|---|
+| `/srv/pr-hygiene/decisions/data/` | The register, `decisions.sqlite3` (`/data` in the container) |
+| `/srv/pr-hygiene/decisions/deploy/image` | The last image that answered, by digest: what runs, what a rollback returns to, what a new host starts |
+| `/etc/letsencrypt/live/decisions.services.dash.org/` | Its certificate, on the data volume like the other one |
+| `/etc/decisions/` | `host.env` and the nginx files |
+| `/usr/local/sbin/decisions-*` | `setup`, `run`, `deploy`, `tls`, `backup` |
+
+The container listens on `127.0.0.1:8081`. It is a systemd unit, not a
+Compose service: `systemctl status decisions`, and its logs are in the
+journal (`journalctl -u decisions`). `decisions-setup.service` sets all this
+up on a new instance, after the PR Hygiene bootstrap and apart from it
+(`journalctl -u decisions-setup`).
+
+### Deploys
+
+The image is `ghcr.io/dashpay/decisions-service`, which that repository's
+`Decisions service image` workflow publishes with each release. The package
+has to be public: the host pulls it without a login.
+
+The host does not follow the `stable` tag. To deploy, run the SSM document
+`decisions-deploy` with the digest of the image:
+
+```sh
+aws ssm send-command --document-name decisions-deploy \
+  --targets Key=tag:Service,Values=pr-hygiene \
+  --parameters digest=sha256:<64 hex digits>
+```
+
+The host pulls that digest, restarts the unit, waits for
+`/api/v1/health`, and goes back to the previous image if it does not
+answer. The digest of a release is at the end of the image workflow's
+"Build and push the image" step, and on the package's page.
+
+Until someone runs it for the first time there is no image, and the name
+answers 502.
+
+To let a job in `dashpay/pr-status-viewer` run the document itself, so
+that publishing a release deploys it: create an environment there that only
+release tags can use, then set `github_repository` (and
+`github_environment`) in `decisions`. Output `decisions.deploy_role_arn` is
+the role for that job. Not before the environment exists: GitHub creates a
+missing environment unrestricted when a workflow names it, and the role
+would then trust every branch.
+
+### People and devices
+
+Nobody is on the service's list at first. In a Session Manager shell:
+
+```sh
+sudo docker exec decisions decisions-service person add <github login> --admin
+sudo docker exec decisions decisions-service device create --login <login> --name "<computer>"
+sudo docker exec decisions decisions-service device create --login <login> --name "decide on <computer>" --agent
+```
+
+A token is printed once. It goes straight into the app's Decisions settings
+or to `decide setup`, and nowhere else.
+
+### Sign-in in a browser
+
+Off at first; the service is then used with device tokens only. To turn it
+on:
+
+1. An organisation owner creates the sign-in GitHub App as that
+   repository's README describes ("Decisions service", "Settings"): no
+   permissions, callback `https://decisions.services.dash.org/auth/callback`.
+2. Put its client secret in the parameter store, in the console, as a
+   SecureString named `/decisions/signin-client-secret` (`us-west-2`).
+3. Set `signin_client_id` in `decisions` to the App's client id and apply.
+
+In that order: with sign-in on and no secret to read, the service does not
+start. The secret is read at each start; after changing it,
+`sudo systemctl restart decisions`.
+
+### Backups
+
+`decisions-backup.timer` runs daily at 03:47 UTC: the service's own
+`backup` command in a one-off container with no network, then
+`s3://pr-hygiene-backups-854439639386/decisions/daily/`. The bucket deletes
+each copy after 90 days. The host can add a copy and cannot read one back.
+
+To restore: `sudo systemctl stop decisions`, put the unpacked copy in place
+as `/srv/pr-hygiene/decisions/data/decisions.sqlite3` owned by uid 65532,
+remove any `-wal` and `-shm` files beside it, and
+`sudo systemctl start decisions`.
+
+### The proxy
+
+`modules/pr-hygiene/files/decisions/nginx-*.conf.tftpl`: the 2 MiB body
+limit of the service, the change stream (`/api/v1/stream`) passed on
+unbuffered, `X-Forwarded-For` replaced with the client's address (the
+service believes it for its own rate limits), and an access log that holds
+paths only. nginx limits connections per address and nothing else; the
+service limits sign-ins and filings itself.
+
+### Not done yet
+
+- **A first run.** The host files were tested in an Ubuntu 24.04 container
+  with docker, systemd and AWS replaced by stand-ins. Nothing has run
+  against a real image: there was no release when this was written. Do the
+  first deploy, a backup and a restore once before the team relies on it.
+- **Alerting** on `/api/v1/health` and on the age of the newest backup.

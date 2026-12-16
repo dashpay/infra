@@ -1,0 +1,39 @@
+# Decisions service: shared settings and the plain-HTTP side.
+# Installed as /etc/nginx/conf.d/decisions-http.conf by decisions-setup.
+#
+# It stands beside the PR Hygiene service's files in the same nginx. Nothing
+# here is set for the whole http block that those files set too, and every
+# name is its own (dec_*). The server that refuses requests for any other
+# name is in pr-hygiene-http.conf.
+
+# Per client address. The service limits sign-ins and filings itself; this
+# only keeps one address from holding the proxy's connections.
+limit_conn_zone $binary_remote_addr zone=dec_conn:10m;
+
+# The path only: $uri carries no query string, so the one-time code in
+# /auth/callback?code=... is never written. No header is logged at all.
+log_format dec '$remote_addr [$time_iso8601] $request_method $uri '
+               '$status $body_bytes_sent $request_time';
+
+upstream dec_service {
+    server 127.0.0.1:${port};
+    keepalive 8;
+}
+
+server {
+    listen 80;
+    server_name ${hostname};
+    server_tokens off;
+    access_log off;
+
+    # Let's Encrypt's HTTP-01 challenge.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+    }
+
+    # $uri, not $request_uri: the redirect carries no query string either.
+    location / {
+        return 301 https://${hostname}$uri;
+    }
+}
