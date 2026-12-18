@@ -39,6 +39,9 @@ module "pr_hygiene" {
   # prerequisites exist: add signin_client_id and github_repository then.
   decisions = {
     hostname = "decisions.${aws_route53_zone.services.name}"
+    # The GitHub App "Dash Decisions" (dashpay, no permissions). Its client
+    # secret is on the host: `sudo decisions-secret` (README, "Sign-in").
+    signin_client_id = "Iv23liZo5dqxU59J7O4C"
   }
 }
 

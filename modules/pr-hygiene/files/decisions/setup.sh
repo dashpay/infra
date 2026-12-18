@@ -7,7 +7,8 @@
 # the data volume, and it is a unit of its own so that a failure here never
 # holds up the PR Hygiene service. Everything of the decisions service that
 # must survive the instance is under /srv/pr-hygiene/decisions on that
-# volume: the database and the record of which image is deployed. Its
+# volume: the database, the record of which image is deployed and the
+# sign-in App's client secret. Its
 # certificate is in /etc/letsencrypt, which already points at the volume.
 set -euo pipefail
 
@@ -22,7 +23,9 @@ fi
 root="$mnt/decisions"
 install -d -m 0755 "$root"
 install -d -o "$DEC_SERVICE_UID" -g "$DEC_SERVICE_UID" -m 0700 "$root/data" "$root/backup"
-install -d -m 0700 "$root/deploy"
+# secrets/ holds the sign-in App's client secret (decisions-secret), for root
+# only. It is not part of the backup.
+install -d -m 0700 "$root/deploy" "$root/secrets"
 
 # The plain-HTTP side: the certificate challenge and the redirect. A file
 # nginx refuses is taken out again, so the PR Hygiene service keeps its proxy.

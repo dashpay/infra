@@ -98,9 +98,10 @@ as a file in memory).
 |---|---|
 | `/srv/pr-hygiene/decisions/data/` | The register, `decisions.sqlite3` (`/data` in the container) |
 | `/srv/pr-hygiene/decisions/deploy/image` | The last image that answered, by digest: what runs, what a rollback returns to, what a new host starts |
+| `/srv/pr-hygiene/decisions/secrets/signin-client-secret` | The sign-in App's client secret, for root only. On the data volume, so it outlives the instance. Not in the backup |
 | `/etc/letsencrypt/live/decisions.services.dash.org/` | Its certificate, on the data volume like the other one |
 | `/etc/decisions/` | `host.env` and the nginx files |
-| `/usr/local/sbin/decisions-*` | `setup`, `run`, `deploy`, `tls`, `backup` |
+| `/usr/local/sbin/decisions-*` | `setup`, `run`, `deploy`, `tls`, `backup`, `secret` |
 
 The container listens on `127.0.0.1:8081`. It is a systemd unit, not a
 Compose service: `systemctl status decisions`, and its logs are in the
@@ -160,13 +161,20 @@ on:
 1. An organisation owner creates the sign-in GitHub App as that
    repository's README describes ("Decisions service", "Settings"): no
    permissions, callback `https://decisions.services.dash.org/auth/callback`.
-2. Put its client secret in the parameter store, in the console, as a
-   SecureString named `/decisions/signin-client-secret` (`us-west-2`).
-3. Set `signin_client_id` in `decisions` to the App's client id and apply.
+2. Set `signin_client_id` in `decisions` to the App's client id and apply.
+3. Give the host the App's client secret. In a Session Manager shell on the
+   host, run `sudo decisions-secret` and paste the secret when it asks; what
+   is pasted is not shown. It restarts the service.
 
-In that order: with sign-in on and no secret to read, the service does not
-start. The secret is read at each start; after changing it,
-`sudo systemctl restart decisions`.
+Steps 2 and 3 in either order. The secret is kept on the host and nowhere
+in AWS: one file on the data volume that only root can read
+(`/srv/pr-hygiene/decisions/secrets/signin-client-secret`), which a
+replacement of the instance keeps. It is never an argument of a command, so
+do not send it through Run Command, which records what it runs. With
+sign-in switched on and no secret there yet, the service runs without
+sign-in and says so in its journal. To replace the secret, run
+`sudo decisions-secret` again. If the data volume is ever lost, generate a
+new client secret in the App's settings and set it again.
 
 ### Backups
 
