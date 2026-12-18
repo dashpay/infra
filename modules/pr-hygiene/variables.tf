@@ -61,11 +61,9 @@ variable "decisions" {
       readable without a login.
     signin_client_id: the client id of the sign-in GitHub App (not its
       numeric App id). Null leaves browser sign-in off; the service is then
-      used with device tokens only. Set it only once the parameter below
-      holds the App's client secret: with sign-in on, the service does not
-      start without it.
-    signin_secret_parameter: the SecureString parameter with that secret.
-      Made by hand, so the secret is in no Terraform state.
+      used with device tokens only. The App's client secret is not given
+      here: it is put on the host with `sudo decisions-secret`, before or
+      after, and until it is there the service runs without sign-in.
     backup_retention_days: days a daily copy of the register is kept.
     github_repository, github_environment: a job in this environment of this
       repository may run the deploy document. Null leaves that off, and
@@ -73,24 +71,18 @@ variable "decisions" {
       exists and is restricted (decisions.tf says why).
   EOT
   type = object({
-    hostname                = string
-    image_repository        = optional(string, "ghcr.io/dashpay/decisions-service")
-    signin_client_id        = optional(string)
-    signin_secret_parameter = optional(string, "/decisions/signin-client-secret")
-    backup_retention_days   = optional(number, 90)
-    github_repository       = optional(string)
-    github_environment      = optional(string, "production")
+    hostname              = string
+    image_repository      = optional(string, "ghcr.io/dashpay/decisions-service")
+    signin_client_id      = optional(string)
+    backup_retention_days = optional(number, 90)
+    github_repository     = optional(string)
+    github_environment    = optional(string, "production")
   })
   default = null
 
   validation {
     condition     = var.decisions == null ? true : can(regex("^[a-z0-9][a-z0-9./_-]*$", var.decisions.image_repository))
     error_message = "image_repository is a registry path in lower case with no tag and no digest, such as ghcr.io/dashpay/decisions-service."
-  }
-
-  validation {
-    condition     = var.decisions == null ? true : can(regex("^/[A-Za-z0-9_./-]+$", var.decisions.signin_secret_parameter))
-    error_message = "signin_secret_parameter is a parameter name that starts with a slash."
   }
 
   validation {

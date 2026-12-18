@@ -18,7 +18,6 @@ locals {
 
   dec_hostname  = local.decisions_on ? var.decisions.hostname : ""
   dec_signin    = local.decisions_on ? var.decisions.signin_client_id != null : false
-  dec_parameter = local.decisions_on ? var.decisions.signin_secret_parameter : ""
   dec_deploy_by = local.decisions_on ? var.decisions.github_repository : null
 
   # The loopback port nginx reaches it on. 8080 is the PR Hygiene service's.
@@ -33,7 +32,6 @@ locals {
     "DEC_SERVICE_UID=${local.service_uid}",
     # Empty while sign-in is off.
     "DEC_SIGNIN_CLIENT_ID=${local.dec_signin ? var.decisions.signin_client_id : ""}",
-    "DEC_SIGNIN_SECRET_PARAMETER=${local.dec_parameter}",
     "",
   ])
 
@@ -62,7 +60,7 @@ locals {
   EOT
 
   # A systemd unit, not a container with a restart policy: the client secret
-  # has to be read into memory before every start, also after a reboot. The
+  # has to be copied into memory before every start, also after a reboot. The
   # conditions skip the start while no image has been deployed.
   #
   # Wants, not Requires, on Docker: a stop of Docker (a package update stops
@@ -76,8 +74,7 @@ locals {
     RequiresMountsFor=/srv/pr-hygiene
     ConditionPathExists=|/srv/pr-hygiene/decisions/deploy/image
     ConditionPathExists=|/run/decisions-next-image
-    # Keep trying, for example while the parameter store cannot be reached
-    # yet after a boot.
+    # Keep trying, for example while Docker is not up yet after a boot.
     StartLimitIntervalSec=0
 
     [Service]
@@ -149,6 +146,7 @@ locals {
     { path = "/usr/local/sbin/decisions-deploy", permissions = "0755", content = file("${path.module}/files/decisions/deploy.sh") },
     { path = "/usr/local/sbin/decisions-tls", permissions = "0755", content = file("${path.module}/files/decisions/tls.sh") },
     { path = "/usr/local/sbin/decisions-backup", permissions = "0755", content = file("${path.module}/files/decisions/backup.sh") },
+    { path = "/usr/local/sbin/decisions-secret", permissions = "0755", content = file("${path.module}/files/decisions/secret.sh") },
     { path = "/etc/systemd/system/decisions-setup.service", permissions = "0644", content = local.dec_unit_setup },
     { path = "/etc/systemd/system/decisions.service", permissions = "0644", content = local.dec_unit_service },
     { path = "/etc/systemd/system/decisions-tls.service", permissions = "0644", content = local.dec_unit_tls },
@@ -177,12 +175,10 @@ resource "aws_route53_record" "decisions" {
 
 # --- The host's part ---------------------------------------------------
 
-# Added to the host's role: write this service's backups, and read the one
-# parameter that holds the sign-in App's client secret. (The managed policy
-# for SSM on that role already lets the host read parameters; this names the
-# one it is meant to read, and keeps working if that policy is ever replaced
-# by a narrower one.) The parameter itself is made by hand, in the console,
-# so the secret is in no Terraform state.
+# Added to the host's role: write this service's backups. The sign-in App's
+# client secret is not in AWS at all: it is a file on the host's data volume
+# (files/decisions/secret.sh), so it is in no Terraform state and no
+# parameter.
 data "aws_iam_policy_document" "host_decisions" {
   count = local.decisions_on ? 1 : 0
 
@@ -190,12 +186,6 @@ data "aws_iam_policy_document" "host_decisions" {
     sid       = "WriteDecisionsBackups"
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.backup.arn}/decisions/daily/*"]
-  }
-
-  statement {
-    sid       = "ReadTheSignInClientSecret"
-    actions   = ["ssm:GetParameter"]
-    resources = ["arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.dec_parameter}"]
   }
 }
 

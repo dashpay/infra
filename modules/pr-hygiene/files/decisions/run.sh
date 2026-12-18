@@ -6,10 +6,12 @@
 # The image is the one decisions-deploy is trying, if a deploy is under way,
 # and otherwise the last one that became ready. Always a digest, never a tag.
 #
-# With sign-in configured, the sign-in App's client secret is read from the
-# parameter store at every start into /run/decisions, which is in memory, and
-# given to the container as a read-only file. It is never written to disk,
-# onto a command line or into the environment.
+# With sign-in configured, the sign-in App's client secret is a file on the
+# data volume that only root can read, put there with decisions-secret. At
+# every start it is copied into /run/decisions, which is in memory, for the
+# container's user, and given to the container as a read-only file. It is
+# never put onto a command line or into the environment. While the file is
+# missing the service starts without sign-in and says so.
 set -euo pipefail
 umask 077
 
@@ -26,24 +28,20 @@ if [[ ! "$image" =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$ ]]; then
 fi
 
 args=()
-if [ -n "${DEC_SIGNIN_CLIENT_ID:-}" ]; then
+secret="$root/secrets/signin-client-secret"
+if [ -n "${DEC_SIGNIN_CLIENT_ID:-}" ] && [ ! -s "$secret" ]; then
+  echo "sign-in is switched on, but there is no client secret at $secret: starting without sign-in. Set it with: sudo decisions-secret" >&2
+elif [ -n "${DEC_SIGNIN_CLIENT_ID:-}" ]; then
   # RuntimeDirectory=decisions in the unit makes this folder, for root only.
   dir=/run/decisions
   if [ "$(findmnt --noheadings --output FSTYPE --target "$dir")" != tmpfs ]; then
-    echo "$dir is not in memory, so the secret is not written there" >&2
+    echo "$dir is not in memory, so the secret is not copied there" >&2
     exit 1
   fi
   tmp=$(mktemp "$dir/.signin-client-secret.XXXXXX")
-  if ! /snap/bin/aws ssm get-parameter --region "$DEC_REGION" \
-    --name "$DEC_SIGNIN_SECRET_PARAMETER" --with-decryption \
-    --query Parameter.Value --output text > "$tmp"; then
+  if ! cat "$secret" > "$tmp"; then
     rm -f "$tmp"
-    echo "could not read the parameter $DEC_SIGNIN_SECRET_PARAMETER" >&2
-    exit 1
-  fi
-  if [ ! -s "$tmp" ]; then
-    rm -f "$tmp"
-    echo "the parameter $DEC_SIGNIN_SECRET_PARAMETER is empty" >&2
+    echo "could not read $secret" >&2
     exit 1
   fi
   chown "$DEC_SERVICE_UID:$DEC_SERVICE_UID" "$tmp"
