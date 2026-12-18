@@ -465,6 +465,106 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "done")
 
+    # Neither release is cut short for the other, and the new pair is replayed in the end.
+    def test_platform_release_first_then_tenderdash_ten_minutes_later(self):
+        self.passed(testnet="dashpay/drive:5.0.9", mainnet="dashpay/drive:5.0.9")
+        self.publish("v5.1.0-rc.1")
+        self.w.tick()                                   # Platform is waiting for its image
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.w.tick()                                   # Tenderdash's image is there first: it still waits
+        self.assertEqual(self.requests(), [])
+        self.assertIn("Platform v5.1.0-rc.1 goes first", self.rel("tenderdash/v2.1.0-dev.1")["waitNote"]["testnet"])
+        self.hub.update({"dashpay/drive:5.1.0-rc.1": True, "dashpay/tenderdash:2.0.0-dev.3": True})
+        self.rel_time_passes()
+        self.w.tick()
+        self.assertEqual(self.requests(), ["release-5.1.0-rc.1-mainnet.json", "release-5.1.0-rc.1-testnet.json"])
+        for n in ("testnet", "mainnet"):                # Platform runs as it ships, to its end
+            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1")
+        self.w.tick()
+        self.w.tick()
+        req = ps.read_json(f"{self.root}/spool/requests/tenderdash-2.1.0-dev.1-testnet.json")
+        self.assertEqual((req["image"], req["tenderdash_image"]), ("dashpay/drive:5.1.0-rc.1", "dashpay/tenderdash:2.1.0-dev.1"))
+        self.assertEqual(len(self.requests()), 4)       # and nothing is replayed a third time
+        self.assertEqual([k for k in self.w.state["releases"] if "@" in k], [])
+
+    def test_platform_release_whose_ci_failed_is_not_waited_for(self):
+        self.passed()
+        self.publish("v5.1.0-rc.1")
+        self.gate = "failed"
+        self.w.tick()
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.w.tick()
+        self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-mainnet.json", "tenderdash-2.1.0-dev.1-testnet.json"])
+
+    def tenderdash_then_platform(self, platform_result):
+        self.passed(testnet="dashpay/drive:5.0.9", mainnet="dashpay/drive:5.0.9")
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True, "dashpay/drive:5.1.0-rc.1": True,
+                    "dashpay/tenderdash:2.0.0-dev.3": True}
+        self.w.tick()                                   # Tenderdash is requested with the Drive that passed last
+        self.assertEqual(len(self.requests()), 2)
+        self.publish("v5.1.0-rc.1")
+        self.w.tick()                                   # Platform comes while that replay runs: it waits
+        self.assertEqual(len(self.requests()), 2)
+        later = ps.iso(ps.now() + ps.dt.timedelta(hours=3))
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-{n}.json",
+                          {"result": "passed", "finishedAt": later})
+        self.w.tick()
+        self.w.tick()
+        self.assertEqual(len(self.requests()), 4)       # now Platform, as it ships
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": platform_result})
+            self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1" if platform_result == "passed" else "dashpay/drive:5.0.9",
+                        last=platform_result)
+        self.w.tick()
+        self.w.tick()
+
+    def test_tenderdash_first_then_platform_is_replayed_once_more_with_the_new_drive(self):
+        self.tenderdash_then_platform("passed")
+        again = self.rel("tenderdash/v2.1.0-dev.1@5.1.0-rc.1")
+        self.assertEqual((again["with"], sorted(again["networks"]), again["stage"]), ("v5.1.0-rc.1", ["mainnet", "testnet"], "requested"))
+        req = ps.read_json(f"{self.root}/spool/requests/tenderdash-2.1.0-dev.1-with-5.1.0-rc.1-testnet.json")
+        self.assertEqual((req["image"], req["tenderdash_image"]), ("dashpay/drive:5.1.0-rc.1", "dashpay/tenderdash:2.1.0-dev.1"))
+        self.assertEqual(len(self.requests()), 6)
+        said = [t for thread, t in self.sent if "once more, with the new Drive" in t]
+        self.assertEqual(len(said), 2)                  # one for each network, in the release's thread
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-with-5.1.0-rc.1-{n}.json", {"result": "passed"})
+        self.w.tick()
+        self.w.tick()
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1@5.1.0-rc.1")["stage"], "done")
+        self.assertEqual(len(self.requests()), 6)       # once more, not again and again
+
+    def test_no_second_replay_when_the_platform_release_failed(self):
+        self.tenderdash_then_platform("failed")
+        self.assertEqual([k for k in self.w.state["releases"] if "@" in k], [])
+        self.assertEqual(len(self.requests()), 4)
+
+    def test_no_second_replay_for_a_tenderdash_that_was_over_before_the_platform_release_came(self):
+        self.passed(testnet="dashpay/drive:5.0.9", mainnet="dashpay/drive:5.0.9")
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True, "dashpay/drive:5.1.0-rc.1": True,
+                    "dashpay/tenderdash:2.0.0-dev.3": True}
+        self.w.tick()
+        earlier = ps.iso(ps.now() - ps.dt.timedelta(hours=1))
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-{n}.json",
+                          {"result": "passed", "finishedAt": earlier})
+        self.w.tick()
+        self.publish("v5.1.0-rc.1")
+        self.w.tick()
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1")
+        self.w.tick()
+        self.w.tick()
+        self.assertEqual([k for k in self.w.state["releases"] if "@" in k], [])
+        self.assertEqual(len(self.requests()), 4)
+
     def test_tenderdash_does_not_wipe_what_a_failed_replay_left(self):
         self.publish_td("v2.1.0-dev.1")
         self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}

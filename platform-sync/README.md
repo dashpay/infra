@@ -102,8 +102,25 @@ is not known to be the build of an earlier rc.
    delete the data that one left to be looked at); the thread says so, and
    the request can be made by hand.
 4. Results, waiting for a busy network, the 72 hours and the rule about a newer
-   release of the same `X.Y` line are as for Platform. Releases of the two
-   repositories wait for each other on a network.
+   release of the same `X.Y` line are as for Platform.
+
+**Neither repository's release cuts the other's short, and the new pair is
+replayed in the end.** A replay that was asked for always runs to its end.
+
+- *Platform first, Tenderdash shortly after:* the Tenderdash release waits
+  while a Platform release is on its way (waiting for its image, or for a free
+  network), even if its own image is there first. Platform is replayed as it
+  ships; the Tenderdash release then runs with that release's Drive, because
+  that is now the last replay that passed. A Platform release whose CI ended
+  without the image is not waited for.
+- *Tenderdash first, Platform while its replay runs:* the Tenderdash replay
+  finishes with the Drive it started with, Platform is replayed as it ships,
+  and when that has passed on a network the Tenderdash release is replayed
+  there **once more** with the new Drive
+  (`tenderdash-<version>-with-<drive version>-<network>`, announced in the
+  Tenderdash release's thread). Only a Tenderdash replay that had not ended
+  when the Platform release was published gets this second run; one that was
+  over before does not, and a Platform release that failed starts none.
 
 What such a replay shows: the new Tenderdash syncs the real chain from genesis
 from peers that run the released one (testnet: public peers; mainnet: the

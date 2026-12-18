@@ -161,7 +161,7 @@ def is_td(rel):
 
 def name(rel):
     """The release as it is written in logs and messages."""
-    return ("Tenderdash " if is_td(rel) else "") + rel["tag"]
+    return ("Tenderdash " if is_td(rel) else "") + rel["tag"] + (f" with Platform {rel['with']}" if rel.get("with") else "")
 
 
 def result_line(network, res):
@@ -470,13 +470,65 @@ class Watch:
             self.say(rel, f"Gave up after {self.c['give_up_hours']} hours: `{t['image']}:{rel['version']}` "
                           f"was never published. Not replayed.")
 
+    def platform_first(self, network):
+        """Why a Tenderdash release waits for a Platform release that is on its way, or None.
+
+        Nothing is cut short for something that came later, and nothing is lost: the Platform
+        release is replayed as it ships, and this Tenderdash then with that release's Drive.
+        A release whose CI ended without the image is not waited for.
+        """
+        for other in self.state["releases"].values():
+            if is_td(other):
+                continue
+            if (other["stage"] == "waiting" and other.get("gate") != "failed") or (
+                    other["stage"] == "ready" and network not in other["requests"]):
+                return f"Platform {other['tag']} goes first; this is then replayed with its Drive"
+        return None
+
+    def again_with(self, prel, network):
+        """Platform release `prel` has just passed on `network`.
+
+        A Tenderdash release whose replay there had not ended when `prel` was published ran with
+        an older Drive. Neither replay was cut short for the other, so the pair that matters,
+        the new Platform with the new Tenderdash, is still missing: it is replayed once more.
+        """
+        drive = f"{self.c['image']}:{prel['version']}"
+        crossed = []
+        for t in self.state["releases"].values():
+            r = t["requests"].get(network) if is_td(t) and not t.get("with") else None
+            if not r or r.get("image") == drive:
+                continue
+            res = t["results"].get(network)
+            ended = (res.get("finishedAt") or t.get("doneAt")) if res else None
+            if ended and ended <= prel["seenAt"]:
+                continue  # it was over before this release came
+            crossed.append((t, r))
+        if not crossed:
+            return
+        t, r = max(crossed, key=lambda c: version_key(c[0]["tag"]))  # of several, the newest Tenderdash
+        key = f"{TD_KEY}{t['tag']}@{prel['version']}"
+        again = self.state["releases"].get(key)
+        if again is None:
+            again = {"line": "tenderdash", "tag": t["tag"], "version": t["version"], "with": prel["tag"], "stage": "ready",
+                     "seenAt": ps.iso(), "requests": {}, "results": {}, "url": t["url"], "networks": []}
+            if t.get("thread"):
+                again["thread"] = t["thread"]
+            self.state["releases"][key] = again
+        if network not in again["networks"]:
+            again["networks"].append(network)
+            again["stage"] = "ready"
+            self.say(again, f"Platform {prel['tag']} was published while this Tenderdash was being replayed on {network} "
+                            f"with `{esc(r.get('image') or 'another Drive')}`, and has passed there since. "
+                            f"It is replayed on {network} once more, with the new Drive.")
+
     def request_tenderdash(self, rel):
         td = f"{self.c['tenderdash']['image']}:{rel['version']}"
         asked = []
-        for network in self.c["networks"]:
+        networks = rel.get("networks") or self.c["networks"]  # a second replay names its networks
+        for network in networks:
             if network in rel["requests"] or network in rel["results"]:
                 continue
-            why = self.busy(network, rel)
+            why = self.busy(network, rel) or self.platform_first(network)
             if why:
                 if rel.get("waitNote", {}).get(network) != why:
                     rel.setdefault("waitNote", {})[network] = why
@@ -486,6 +538,8 @@ class Watch:
             status = ps.read_json(f"{self.status_dir}/{network}.json") or {}
             drive = ((status.get("lastPassed") or {}).get("image") or {}).get("ref")
             rid = f"tenderdash-{rel['version']}-{network}"
+            if rel.get("with"):
+                rid = f"tenderdash-{rel['version']}-with-{drive.rsplit(':', 1)[-1] if drive and '@' not in drive else 'again'}-{network}"
             try:
                 if (status.get("lastRequest") or {}).get("result") == "failed":
                     raise ValueError("the last replay on this network failed, and a new one would delete the data it left "
@@ -504,10 +558,13 @@ class Watch:
             rel["requests"][network] = {"id": rid, "at": ps.iso(), "image": drive}
             ps.log(f"{name(rel)}: requested {rid}")
             asked.append(f"{network} with `{drive}`")
-        if asked:
+        if asked and rel.get("with"):
+            self.say(rel, f"Second replay from genesis requested on {' and '.join(asked)}, with `{td}`. "
+                          f"It takes two to three hours.")
+        elif asked:
             self.say(rel, f"`{td}` is on Docker Hub. Replay from genesis requested on {' and '.join(asked)}: "
                           f"the Drive of the last replay that passed on that network. It takes two to three hours.")
-        if all(n in rel["requests"] or n in rel["results"] for n in self.c["networks"]):
+        if all(n in rel["requests"] or n in rel["results"] for n in networks):
             rel["stage"] = "requested"
 
     def request(self, rel):
@@ -555,6 +612,8 @@ class Watch:
                     line = f"• *{network}*: {esc(kept.get('result'))} ({esc(kept.get('reason') or 'no detail')})."
                 rel["results"][network] = kept
                 self.say(rel, line)
+                if not is_td(rel) and kept.get("result") == "passed":
+                    self.again_with(rel, network)
             elif time.time() - ps.parse_iso(r["at"]).timestamp() > self.c["result_wait_hours"] * 3600:
                 rel["results"][network] = {"id": r["id"], "result": None}
                 self.say(rel, result_line(network, None))
@@ -614,7 +673,7 @@ def main(argv=None):
     elif args.cmd == "status":
         s = w.state or {}
         print(json.dumps({"since": s.get("since"), "feedReadAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["feedAt"])) if s.get("feedAt") else None, "releases": [
-            {k: r.get(k) for k in ("line", "tag", "stage", "seenAt", "gate", "run", "tenderdash", "requests", "results",
+            {k: r.get(k) for k in ("line", "tag", "with", "networks", "stage", "seenAt", "gate", "run", "tenderdash", "requests", "results",
                                    "waitNote", "ciError") if r.get(k) not in (None, {}, [])}
             | {"unsent": len(r.get("outbox") or [])}
             for r in (s.get("releases") or {}).values()]}, indent=1))
