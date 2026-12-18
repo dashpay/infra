@@ -82,7 +82,42 @@ What it does not do:
 - If CI ends without the image, it says so once and keeps looking for 72
   hours, so a rerun that publishes the image still starts the replay.
 
-How it hears of a release: the host has no public address, so a GitHub webhook
+### Tenderdash releases
+
+The same watcher follows `dashpay/tenderdash` (`release_watch.tenderdash` in the
+configuration; `"repository": null` switches it off). **Every** release is
+replayed there, `vX.Y.Z` as well as `-dev.N` and `-rc.N`: a stable Tenderdash
+is not known to be the build of an earlier rc.
+
+1. A new tag appears in that repository's releases feed. It says so in Slack,
+   in a thread of its own.
+2. It waits until `dashpay/tenderdash:X.Y.Z…` is on Docker Hub for amd64 (the
+   repository's `Docker` workflow pushes it about half an hour after the
+   release). CI is not read.
+3. It writes one request per network (`tenderdash-<version>-<network>`): that
+   Tenderdash image with **the Drive of the last replay that passed on that
+   network** (`lastPassed.image.ref` in the network's status), so that whatever
+   fails is Tenderdash's. A network where nothing has passed yet gets no
+   request, and neither does one whose last replay failed (a new run would
+   delete the data that one left to be looked at); the thread says so, and
+   the request can be made by hand.
+4. Results, waiting for a busy network, the 72 hours and the rule about a newer
+   release of the same `X.Y` line are as for Platform. Releases of the two
+   repositories wait for each other on a network.
+
+What such a replay shows: the new Tenderdash syncs the real chain from genesis
+from peers that run the released one (testnet: public peers; mainnet: the
+observer), and Drive computes the same state under it. The stacks do not vote,
+so it says nothing about the new version as a validator.
+
+No webhook wakes the watcher for Tenderdash: its feed is read together with
+Platform's (on a Platform wake and every fifteen minutes), and the image takes
+longer than that to build. To follow a release that is already out:
+`release_watch.py add --line tenderdash --tag v2.1.0-dev.1`.
+
+### How it hears of a release
+
+How it hears of a Platform release: the host has no public address, so a GitHub webhook
 cannot reach it directly. The repository's `release` webhook goes to the status
 console, which is public, and a listener on this host is told that something
 happened (the wake hook `platform-release`; `deploy/WAKE-HOOKS.md` in

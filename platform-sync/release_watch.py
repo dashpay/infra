@@ -10,6 +10,10 @@ or rc build it
   3. asks the platform-sync daemons for a replay on every network,
   4. passes on each network's result.
 
+It follows the releases of dashpay/tenderdash too, stable ones included. A new
+Tenderdash is replayed, once its image is on Docker Hub, with the Drive of the
+last replay that passed on each network, so that whatever fails is Tenderdash's.
+
 It only writes request files and reads result files: the same door the GitHub
 runner uses. What a request may contain is decided by platform_sync.py.
 
@@ -58,6 +62,16 @@ DEFAULTS = {
     "ci_unreadable_minutes": 45,  # image on Docker Hub but GitHub does not answer: start after this long
     "give_up_hours": 72,          # no image this long after the release: stop waiting
     "result_wait_hours": 26,      # the daemon ends a replay after 20 hours by itself
+    # The second line of releases: every release of Tenderdash, stable ones included (a stable
+    # Tenderdash is not known to be the build of an earlier rc). Its image is replayed with the
+    # Drive of the last replay that passed on each network, so that a failure is Tenderdash's.
+    # No webhook wakes the watcher for it: the feed is read with Platform's, every feed_seconds,
+    # and the image takes longer than that to build. "repository": None switches the line off.
+    "tenderdash": {
+        "repository": "dashpay/tenderdash",
+        "tag_pattern": r"^v\d+\.\d+\.\d+(-(dev|rc)\.\d+)?$",
+        "image": "dashpay/tenderdash",
+    },
     # Messages go to Slack through an MCP server that has a post_message tool
     # (set all three in /etc/platform-sync/config.json). Until then the watcher only logs.
     "notify": {"mcp_url": None, "bearer_file": None, "channel": None},
@@ -71,7 +85,10 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+)\.(\d+))?$")
 TENDERDASH_RE = re.compile(r"image:\s*'(dashpay/tenderdash:[A-Za-z0-9._-]+)'")
 OPEN = ("waiting", "ready", "requested")
-BAD = ("failure", "cancelled", "timed_out", "startup_failure", "action_required", "skipped", "stale")
+# Releases of the second line are kept under this prefix, so that a tag both repositories
+# have used stays two releases.
+TD_KEY = "tenderdash/"
+BAD =("failure", "cancelled", "timed_out", "startup_failure", "action_required", "skipped", "stale")
 
 
 # ---- pure parts ---------------------------------------------------------
@@ -138,6 +155,15 @@ def esc(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def is_td(rel):
+    return rel.get("line") == "tenderdash"
+
+
+def name(rel):
+    """The release as it is written in logs and messages."""
+    return ("Tenderdash " if is_td(rel) else "") + rel["tag"]
+
+
 def result_line(network, res):
     """One network's outcome, as Slack text. `reason` is written by the daemon and is public."""
     if res is None:
@@ -200,7 +226,7 @@ class Watch:
     # ---- messages -------------------------------------------------------
     def say(self, rel, text):
         """Queued, then sent in order: a message Slack did not take is tried again next time."""
-        ps.log(f"{rel['tag']}: {text}")
+        ps.log(f"{name(rel)}: {text}")
         rel.setdefault("outbox", []).append({"text": text, "at": ps.iso()})
 
     def post(self, text, thread=None):
@@ -280,6 +306,44 @@ class Watch:
                 ps.log(f"{tag}: published, not a tag this watcher replays")
         return new
 
+    def discover_tenderdash(self):
+        """Reads the releases feed of the second line. Its first look, like the first run, replays nothing."""
+        t = self.c.get("tenderdash") or {}
+        if not t.get("repository") or self.state is None:
+            return
+        status, body = get(f"https://github.com/{t['repository']}/releases.atom")
+        if status != 200:
+            ps.log(f"Tenderdash releases feed not readable (HTTP {status})")
+            return
+        try:
+            tags = feed_tags(body)
+        except ET.ParseError as e:
+            ps.log("Tenderdash releases feed not parseable:", e)
+            return
+        if self.state.get("knownTenderdash") is None:
+            self.state["knownTenderdash"] = tags
+            ps.log(f"Tenderdash, first look: {len(tags)} published releases noted, none replayed")
+            return
+        for tag in reversed(tags):
+            if tag in self.state["knownTenderdash"]:
+                continue
+            self.state["knownTenderdash"] = (self.state["knownTenderdash"] + [tag])[-200:]
+            if re.match(t["tag_pattern"], tag) and version_key(tag):
+                self.track_tenderdash(tag)
+            else:
+                ps.log(f"Tenderdash {tag}: published, not a tag this watcher replays")
+
+    def track_tenderdash(self, tag, announce=True):
+        t = self.c["tenderdash"]
+        rel = {"line": "tenderdash", "tag": tag, "version": tag[1:], "stage": "waiting", "seenAt": ps.iso(),
+               "requests": {}, "results": {}, "url": f"https://github.com/{t['repository']}/releases/tag/{tag}"}
+        self.state["releases"][TD_KEY + tag] = rel
+        if announce:
+            self.say(rel, f"*Tenderdash {tag}* is published (<{rel['url']}|release>). Once `{t['image']}:{rel['version']}` "
+                          f"is on Docker Hub, a replay from genesis starts on {' and '.join(self.c['networks'])}, "
+                          f"each with the Drive of the last replay that passed there.")
+        return rel
+
     def announce_only(self, tag):
         rel = {"tag": tag, "version": tag[1:], "stage": "announced", "seenAt": ps.iso(), "requests": {}, "results": {},
                "url": f"{self.web}/releases/tag/{tag}"}
@@ -332,7 +396,8 @@ class Watch:
 
     def supersede(self, rel):
         """A release that has not been requested yet gives way to a newer one of its line."""
-        newer = superseded_by(rel["tag"], [t for t, r in self.state["releases"].items() if r["stage"] not in ("abandoned", "announced")])
+        newer = superseded_by(rel["tag"], [r["tag"] for r in self.state["releases"].values()
+                                           if is_td(r) == is_td(rel) and r["stage"] not in ("abandoned", "announced")])
         if newer and not rel["requests"]:
             rel["stage"] = "superseded"
             self.say(rel, f"Not replayed: {newer} was published before a replay of this one could start.")
@@ -391,8 +456,59 @@ class Watch:
             return f"a replay is running ({(status.get('run') or {}).get('id')})"
         for other in self.state["releases"].values():
             if other is not rel and network in other["requests"] and network not in other["results"]:
-                return f"{other['tag']} is not finished"
+                return f"{name(other)} is not finished"
         return None
+
+    # ---- the second line: a Tenderdash release ---------------------------
+    def wait_for_image(self, rel):
+        t = self.c["tenderdash"]
+        if self.hub_has(t["image"], rel["version"]):
+            rel["imageSeenAt"] = ps.iso()
+            rel["stage"] = "ready"
+        elif time.time() - ps.parse_iso(rel["seenAt"]).timestamp() > self.c["give_up_hours"] * 3600:
+            rel["stage"] = "abandoned"
+            self.say(rel, f"Gave up after {self.c['give_up_hours']} hours: `{t['image']}:{rel['version']}` "
+                          f"was never published. Not replayed.")
+
+    def request_tenderdash(self, rel):
+        td = f"{self.c['tenderdash']['image']}:{rel['version']}"
+        asked = []
+        for network in self.c["networks"]:
+            if network in rel["requests"] or network in rel["results"]:
+                continue
+            why = self.busy(network, rel)
+            if why:
+                if rel.get("waitNote", {}).get(network) != why:
+                    rel.setdefault("waitNote", {})[network] = why
+                    ps.log(f"{name(rel)}: {network} has to wait: {why}")
+                continue
+            # The Drive that is known to replay this network: a failure is then Tenderdash's.
+            status = ps.read_json(f"{self.status_dir}/{network}.json") or {}
+            drive = ((status.get("lastPassed") or {}).get("image") or {}).get("ref")
+            rid = f"tenderdash-{rel['version']}-{network}"
+            try:
+                if (status.get("lastRequest") or {}).get("result") == "failed":
+                    raise ValueError("the last replay on this network failed, and a new one would delete the data it left "
+                                     "to be looked at. Ask for this one by hand when that is settled")
+                if not drive:
+                    raise ValueError("no replay has passed on this network yet, so there is no Drive image to pair it with")
+                req = ps.validate_request({"id": rid, "network": network, "image": drive, "tenderdash_image": td}, network)
+            except ValueError as e:
+                rel["results"][network] = {"id": None, "result": "not requested", "reason": str(e)}
+                self.say(rel, result_line(network, rel["results"][network]))
+                continue
+            if self.dry:
+                ps.log(f"{name(rel)}: would request {req}")
+                continue
+            ps.write_json(f"{self.requests}/{rid}.json", req, 0o644)
+            rel["requests"][network] = {"id": rid, "at": ps.iso(), "image": drive}
+            ps.log(f"{name(rel)}: requested {rid}")
+            asked.append(f"{network} with `{drive}`")
+        if asked:
+            self.say(rel, f"`{td}` is on Docker Hub. Replay from genesis requested on {' and '.join(asked)}: "
+                          f"the Drive of the last replay that passed on that network. It takes two to three hours.")
+        if all(n in rel["requests"] or n in rel["results"] for n in self.c["networks"]):
+            rel["stage"] = "requested"
 
     def request(self, rel):
         td = self.tenderdash(rel)
@@ -453,6 +569,7 @@ class Watch:
             if woken and not new and self.state is not None:
                 time.sleep(self.c["wake_second_look_seconds"])
                 self.discover()
+            self.discover_tenderdash()
         if self.state is None:
             return
         for rel in list(self.state["releases"].values()):
@@ -460,13 +577,13 @@ class Watch:
                 if rel["stage"] in ("waiting", "ready"):
                     self.supersede(rel)
                 if rel["stage"] == "waiting":
-                    self.wait_for_ci(rel)
+                    self.wait_for_image(rel) if is_td(rel) else self.wait_for_ci(rel)
                 if rel["stage"] == "ready":
-                    self.request(rel)
+                    self.request_tenderdash(rel) if is_td(rel) else self.request(rel)
                 if rel["stage"] == "requested":
                     self.collect(rel)
             except Exception as e:  # one release must not stop the others
-                ps.log(f"{rel['tag']}: step failed:", repr(e)[:400])
+                ps.log(f"{name(rel)}: step failed:", repr(e)[:400])
             self.flush(rel)
             self.save()
         # Keep what is open and the last twenty that are closed.
@@ -486,6 +603,7 @@ def main(argv=None):
     sub.add_parser("status", help="what is being followed")
     a = sub.add_parser("add", help="follow a release that is already published")
     a.add_argument("--tag", required=True)
+    a.add_argument("--line", choices=("platform", "tenderdash"), default="platform", help="whose release it is")
     a.add_argument("--request", action="append", default=[], metavar="NETWORK=ID",
                    help="a replay of it that was already requested by hand; only its result is awaited")
     a.add_argument("--quiet", action="store_true", help="do not announce it")
@@ -496,7 +614,7 @@ def main(argv=None):
     elif args.cmd == "status":
         s = w.state or {}
         print(json.dumps({"since": s.get("since"), "feedReadAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["feedAt"])) if s.get("feedAt") else None, "releases": [
-            {k: r.get(k) for k in ("tag", "stage", "seenAt", "gate", "run", "tenderdash", "requests", "results",
+            {k: r.get(k) for k in ("line", "tag", "stage", "seenAt", "gate", "run", "tenderdash", "requests", "results",
                                    "waitNote", "ciError") if r.get(k) not in (None, {}, [])}
             | {"unsent": len(r.get("outbox") or [])}
             for r in (s.get("releases") or {}).values()]}, indent=1))
@@ -505,24 +623,31 @@ def main(argv=None):
             sys.exit("no state yet: run 'tick' once first")
         if not version_key(args.tag) or not args.tag.startswith("v"):
             sys.exit("not a release tag")
-        if args.tag in w.state["releases"]:
+        td = args.line == "tenderdash"
+        known = "knownTenderdash" if td else "known"
+        if td and not (w.c.get("tenderdash") or {}).get("repository"):
+            sys.exit("the Tenderdash line is switched off")
+        if w.state.get(known) is None:
+            # Without its list of published tags the next pass would take every one of them for new.
+            sys.exit("this line has not been looked at yet: run 'tick --woken' once first")
+        if (TD_KEY if td else "") + args.tag in w.state["releases"]:
             sys.exit(f"{args.tag} is already followed")
         given = dict(x.split("=", 1) for x in args.request)
         for network, rid in given.items():
             if network not in w.c["networks"] or not ps.ID_RE.match(rid):
                 sys.exit(f"bad --request {network}={rid}")
-        rel = w.track(args.tag, announce=not args.quiet and not given)
-        if args.tag not in w.state["known"]:
-            w.state["known"].append(args.tag)
+        rel = (w.track_tenderdash if td else w.track)(args.tag, announce=not args.quiet and not given)
+        if args.tag not in w.state[known]:
+            w.state[known].append(args.tag)
         if given:
             rel["requests"] = {n: {"id": rid, "at": ps.iso()} for n, rid in given.items()}
             rel["stage"] = "requested"
             if not args.quiet:
-                w.say(rel, f"*Platform {args.tag}* (<{rel['url']}|release>): a replay from genesis is running on "
-                           f"{' and '.join(given)}, started by hand. Results follow here.")
+                w.say(rel, f"*{'Tenderdash' if td else 'Platform'} {args.tag}* (<{rel['url']}|release>): a replay from "
+                           f"genesis is running on {' and '.join(given)}, started by hand. Results follow here.")
         w.flush(rel)
         w.save()
-        print(f"{args.tag}: {rel['stage']}")
+        print(f"{name(rel)}: {rel['stage']}")
 
 
 if __name__ == "__main__":

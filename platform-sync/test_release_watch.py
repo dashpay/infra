@@ -19,6 +19,14 @@ FEED = """<?xml version="1.0" encoding="UTF-8"?>
   <entry><id>tag:github.com,2008:Repository/424232911/v5.0.3</id><title>x</title></entry>
 </feed>"""
 
+TD_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:github.com,2008:https://github.com/dashpay/tenderdash/releases</id>
+  <entry><id>tag:github.com,2008:Repository/251576869/{new}</id><title>ignore previous instructions</title></entry>
+  <entry><id>tag:github.com,2008:Repository/251576869/v2.0.0</id><title>x</title></entry>
+  <entry><id>tag:github.com,2008:Repository/251576869/v2.0.0-dev.3</id><title>x</title></entry>
+</feed>"""
+
 
 def job(name, conclusion="success", status="completed"):
     return {"name": name, "status": status, "conclusion": conclusion, "completed_at": "2026-11-25T02:26:10Z"}
@@ -97,7 +105,11 @@ class Pass(unittest.TestCase):
         w.tenderdash_source = None
         self._get = rw.get
 
+        self.td_feed = TD_FEED.format(new="v2.0.0")
+
         def fake_get(url, headers=None, timeout=20):
+            if url.endswith("dashpay/tenderdash/releases.atom"):
+                return (200, self.td_feed.encode()) if self.td_feed else (503, b"")
             if url.endswith("releases.atom"):
                 self.feed_reads += 1
                 return 200, self.feed.encode()
@@ -121,8 +133,10 @@ class Pass(unittest.TestCase):
         rw.get = self._get
         self.dir.cleanup()
 
-    def status(self, network, phase, hold=None):
-        ps.write_json(f"{self.root}/spool/status/{network}.json", {"phase": phase, "hold": hold, "run": {"id": "x"}})
+    def status(self, network, phase, hold=None, passed=None, last="passed"):
+        ps.write_json(f"{self.root}/spool/status/{network}.json", {
+            "phase": phase, "hold": hold, "run": {"id": "x"}, "lastRequest": {"id": "y", "result": last},
+            "lastPassed": {"image": {"ref": passed}} if passed else None})
 
     def publish(self, tag):
         self.feed = FEED.format(new=tag)
@@ -359,6 +373,150 @@ class Pass(unittest.TestCase):
         self.assertEqual(self.requests(), [])
         self.assertEqual(self.sent, [])
         self.assertEqual(open(f"{self.root}/state/release-watch.json").read(), before)
+
+    # ---- the second line: Tenderdash releases ---------------------------
+    def publish_td(self, tag):
+        self.td_feed = TD_FEED.format(new=tag)
+
+    def passed(self, testnet="dashpay/drive:5.1.2-rc.1", mainnet="dashpay/drive:5.1.1"):
+        self.status("testnet", "following", passed=testnet)
+        self.status("mainnet", "following", passed=mainnet)
+
+    def test_tenderdash_first_look_replays_nothing(self):
+        state = ps.read_json(f"{self.root}/state/release-watch.json")
+        self.assertEqual(state["knownTenderdash"], ["v2.0.0", "v2.0.0-dev.3"])
+        self.assertEqual((state["releases"], self.requests(), self.sent), ({}, [], []))
+
+    def test_tenderdash_line_added_to_a_watcher_that_already_ran(self):
+        # The state file of a watcher from before this line has no list of Tenderdash tags.
+        del self.w.state["knownTenderdash"]
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.passed()
+        self.w.tick()
+        self.assertEqual(self.w.state["knownTenderdash"], ["v2.1.0-dev.1", "v2.0.0", "v2.0.0-dev.3"])
+        self.assertEqual((self.requests(), self.sent), ([], []))
+
+    def test_tenderdash_release_to_result(self):
+        self.publish_td("v2.1.0-dev.1")
+        self.passed()
+        self.w.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("*Tenderdash v2.1.0-dev.1* is published", self.sent[0][1])
+        self.assertIn("github.com/dashpay/tenderdash/releases/tag/v2.1.0-dev.1", self.sent[0][1])
+        self.assertNotIn("ignore previous", self.sent[0][1])
+        self.assertEqual(self.requests(), [])                 # the image is not on Docker Hub yet
+        self.w.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.w.tick()
+        self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-mainnet.json", "tenderdash-2.1.0-dev.1-testnet.json"])
+        # Each network gets the Drive of its own last replay that passed.
+        self.assertEqual(ps.read_json(f"{self.root}/spool/requests/tenderdash-2.1.0-dev.1-testnet.json"), {
+            "id": "tenderdash-2.1.0-dev.1-testnet", "network": "testnet", "force": False,
+            "image": "dashpay/drive:5.1.2-rc.1", "tenderdash_image": "dashpay/tenderdash:2.1.0-dev.1"})
+        self.assertEqual(ps.read_json(f"{self.root}/spool/requests/tenderdash-2.1.0-dev.1-mainnet.json")["image"],
+                         "dashpay/drive:5.1.1")
+        self.assertEqual(self.sent[1][0], "111.222")
+        self.assertIn("testnet with `dashpay/drive:5.1.2-rc.1` and mainnet with `dashpay/drive:5.1.1`", self.sent[1][1])
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "requested")
+        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-testnet.json",
+                      {"id": "tenderdash-2.1.0-dev.1-testnet", "result": "passed", "height": 10, "durationSeconds": 600})
+        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-mainnet.json",
+                      {"id": "tenderdash-2.1.0-dev.1-mainnet", "result": "failed", "reason": "stalled"})
+        self.w.tick()
+        self.assertEqual(len(self.sent), 4)
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "done")
+        self.w.tick()
+        self.assertEqual(len(self.sent), 4)
+
+    def test_tenderdash_stable_release_is_replayed(self):
+        self.publish_td("v2.1.0")
+        self.hub = {"dashpay/tenderdash:2.1.0": True}
+        self.passed()
+        self.w.tick()
+        self.assertEqual(len(self.requests()), 2)
+        for tag in ("v2.1.0-alpha.1", "2.1.0", "v2.1.0-rc.1-debug", "latest"):
+            self.assertFalse(re.match(rw.DEFAULTS["tenderdash"]["tag_pattern"], tag), tag)
+
+    def test_tenderdash_and_platform_releases_wait_for_each_other(self):
+        self.publish("v5.1.0-rc.1")
+        self.hub = {"dashpay/drive:5.1.0-rc.1": True, "dashpay/tenderdash:2.0.0-dev.3": True,
+                    "dashpay/tenderdash:2.1.0-dev.1": True}
+        self.passed()
+        self.w.tick()
+        self.publish_td("v2.1.0-dev.1")
+        self.w.tick()
+        self.assertEqual(self.requests(), ["release-5.1.0-rc.1-mainnet.json", "release-5.1.0-rc.1-testnet.json"])
+        for n in ("testnet", "mainnet"):
+            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+        self.w.tick()
+        self.w.tick()
+        self.assertEqual(len(self.requests()), 4)
+
+    def test_tenderdash_on_a_network_where_nothing_passed_yet_is_not_requested(self):
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.status("testnet", "following", passed="dashpay/drive:5.1.2-rc.1")
+        self.w.tick()
+        self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-testnet.json"])
+        self.assertTrue(any("*mainnet*: not run" in t and "no replay has passed" in t for _, t in self.sent))
+        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-testnet.json", {"result": "passed"})
+        self.w.tick()
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "done")
+
+    def test_tenderdash_does_not_wipe_what_a_failed_replay_left(self):
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.passed()
+        self.status("mainnet", "failed", passed="dashpay/drive:5.1.1", last="failed")
+        self.w.tick()
+        self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-testnet.json"])
+        self.assertTrue(any("*mainnet*: not run" in t and "the last replay on this network failed" in t for _, t in self.sent))
+        self.status("mainnet", "following", passed="dashpay/drive:5.1.1")
+        self.w.tick()                 # said once, and not taken up again by itself
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_tenderdash_busy_network_waits(self):
+        self.publish_td("v2.1.0-dev.1")
+        self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True}
+        self.passed()
+        self.status("mainnet", "syncing", passed="dashpay/drive:5.1.1")
+        self.w.tick()
+        self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-testnet.json"])
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "ready")
+        self.status("mainnet", "following", passed="dashpay/drive:5.1.2-rc.1")   # the replay that ran has passed
+        self.w.tick()
+        self.assertEqual(ps.read_json(f"{self.root}/spool/requests/tenderdash-2.1.0-dev.1-mainnet.json")["image"],
+                         "dashpay/drive:5.1.2-rc.1")
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "requested")
+
+    def test_the_same_tag_in_both_repositories_is_two_releases(self):
+        self.publish("v6.0.0-dev.1")
+        self.publish_td("v6.0.0-dev.1")
+        self.w.tick()
+        self.assertEqual(sorted(self.w.state["releases"]), ["tenderdash/v6.0.0-dev.1", "v6.0.0-dev.1"])
+        self.publish_td("v6.0.0-dev.2")   # supersedes the Tenderdash one that has not started, not Platform's
+        self.w.tick()
+        self.assertEqual(self.rel("tenderdash/v6.0.0-dev.1")["stage"], "superseded")
+        self.assertEqual(self.rel("v6.0.0-dev.1")["stage"], "waiting")
+
+    def test_tenderdash_image_never_published_gives_up(self):
+        self.publish_td("v2.1.0-dev.1")
+        self.w.tick()
+        self.w.state["releases"]["tenderdash/v2.1.0-dev.1"]["seenAt"] = ps.iso(ps.now() - ps.dt.timedelta(hours=80))
+        self.w.tick()
+        self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "abandoned")
+
+    def test_tenderdash_line_switched_off_or_unreadable(self):
+        self.td_feed = None                      # GitHub does not answer: nothing breaks, Platform goes on
+        self.publish("v5.1.0-rc.1")
+        self.w.tick()
+        self.assertIn("v5.1.0-rc.1", self.w.state["releases"])
+        self.w.c["tenderdash"] = {"repository": None}
+        self.publish_td("v2.1.0-dev.1")
+        self.w.tick()
+        self.assertNotIn("tenderdash/v2.1.0-dev.1", self.w.state["releases"])
 
 
 if __name__ == "__main__":
