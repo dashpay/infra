@@ -1,0 +1,7 @@
+# Caddy gets the certificate from Let's Encrypt by itself (HTTP challenge on
+# port 80, so the name must point at this host) and redirects HTTP to HTTPS.
+{$DEVPOSTS_HOSTNAME} {
+	encode zstd gzip
+	reverse_proxy ghost:2368
+	log
+}
