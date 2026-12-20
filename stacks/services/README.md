@@ -1,7 +1,8 @@
 # services
 
 The `dash-services` VPC, the `services.dash.org` zone, the PR Hygiene
-service (#90) and, on the same host, the decisions service.
+service (#90) and, on the same host, the decisions service; and the
+developers' blog `devposts.dash.org` on a host of its own.
 
 ## PR Hygiene service
 
@@ -204,3 +205,179 @@ service limits sign-ins and filings itself.
   against a real image: there was no release when this was written. Do the
   first deploy, a backup and a restore once before the team relies on it.
 - **Alerting** on `/api/v1/health` and on the age of the newest backup.
+
+## devposts
+
+`https://devposts.dash.org`: a [Ghost](https://ghost.org) site for posts by
+Dash developers. Posts are published through Ghost's Admin API with an
+integration's key, so a person's AI assistant can publish without the main
+site's editorial workflow; Ghost's own editor at `/ghost` works too.
+
+`devposts.tf` and `files/devposts/`. One ARM64 instance (`t4g.small`) runs
+three containers as the Compose project `devposts`: Caddy (ports 80 and 443,
+certificate from Let's Encrypt), Ghost, and MySQL. The instance has no SSH
+open; use Session Manager.
+
+### The name
+
+`devposts.dash.org` is an A record in the Cloudflare zone `dash.org`, which
+is not managed here, for the address in the output `devposts`. It is **DNS
+only, not proxied**, on purpose: that zone's WAF rules put a challenge on
+every request whose User-Agent contains `node` and on paths that begin
+`/blog/` or `/news/`, and a script that publishes cannot answer a challenge.
+To put it behind Cloudflare, give this host an exception in those rules
+first. The certificate is renewed over the same name, so the record has to
+keep pointing here.
+
+### What is where on the host
+
+| Path | What |
+|---|---|
+| `/srv/devposts/` | The data volume. Survives the instance |
+| `/srv/devposts/ghost/` | Ghost's content: uploaded images and files, themes |
+| `/srv/devposts/mysql/` | The database |
+| `/srv/devposts/caddy/` | The TLS certificate |
+| `/srv/devposts/deploy/secrets.env` | The database passwords, for root only. Made on the host, never anywhere else |
+| `/srv/devposts/deploy/version.env` | Which Ghost version runs |
+| `/etc/devposts/` | `compose.yaml`, `Caddyfile`, `host.env`, `setup.json` |
+| `/usr/local/sbin/devposts-*` | `bootstrap`, `compose`, `setup`, `backup`, `update`, `restore` |
+
+`devposts-compose` is `docker compose` with the project's env files:
+`devposts-compose ps`, `devposts-compose logs --tail 50 ghost`.
+
+The host's files are delivered at first boot and applied by
+`devposts-bootstrap.service`, which retries until it has succeeded once
+(`journalctl -u devposts-bootstrap`). Changing a file in `files/devposts/`
+that goes to the host, or the host's part of `devposts.tf`, replaces the
+instance: the new one mounts the same volume, keeps the address and the
+certificate, and starts the same site. That costs a few minutes of
+downtime. `files/devposts/client/` does not go to the host.
+
+### A new site
+
+On a data volume with no site, the bootstrap starts Ghost on loopback and
+runs `devposts-setup` before Caddy is started (a Ghost without an owner
+gives itself to the first visitor of `/ghost`, and scanners find a new
+certificate's name within seconds). It makes the owner and the custom
+integration named in `local.devposts.setup`, and hands the owner's password
+and the integration's Admin API key to whoever built the host: as
+SecureString parameters under `/devposts/handoff/` in Parameter Store, and
+as `/srv/devposts/deploy/handoff.json` for root. Collect them and delete
+both copies soon: Session Manager's own policy
+(`AmazonSSMManagedInstanceCore`) lets every managed instance in the account
+read parameters, so while they are there, root on any of our hosts can read
+them. A setup that is cut short is taken up again by the next run of the
+bootstrap, as long as `handoff.json` is there.
+
+After that, people and keys are managed in Ghost: Settings, Staff and
+Settings, Integrations. A key is revoked by regenerating it or deleting its
+integration there.
+
+### Publishing through the API
+
+The Admin API is at `https://devposts.dash.org/ghost/api/admin/`
+([Ghost's documentation](https://docs.ghost.org/admin-api)). A request
+carries a short-lived token made from an integration's Admin API key
+(`<id>:<secret>`): a JWT signed with HS256 using the secret decoded from
+hex, with the id as `kid` in its header, `aud` `/admin/` and at most five
+minutes between `iat` and `exp`, sent as `Authorization: Ghost <token>`.
+
+`files/devposts/client/devposts_publish.py` does that with Python's
+standard library alone and is enough to publish, update, list and delete
+posts and to upload images; its first lines say how. It reads the key from
+the environment variable `DEVPOSTS_ADMIN_API_KEY`.
+
+- A post is created as a **draft** unless `"status": "published"` is sent.
+  A draft has a preview address (`/p/<uuid>/`) that anyone who has it can
+  open.
+- Send the body as HTML with `?source=html`; Ghost converts it to its own
+  format.
+- A post made with a key has the site's owner as its author unless
+  `authors` names a staff member by email.
+- An integration's key can do nearly everything to posts, pages, tags and
+  images, and cannot manage staff or read other integrations' keys. Give
+  each person or agent an integration of their own, so that one key can be
+  revoked without the others.
+
+### Mail
+
+**Not set up.** Ghost wants an SMTP service for staff invitations, password
+resets, sign-in codes and member sign-ups. Until it has one:
+
+- staff cannot be invited and nobody can reset a password. The owner signs
+  in with the password from the hand-over;
+- the sign-in code for a new device is switched off
+  (`security__staffDeviceVerification` in `compose.yaml`);
+- member sign-ups are switched off (`members_signup_access`, a Ghost
+  setting).
+
+To add it: put Ghost's `mail__*` variables into the `ghost` service in
+`compose.yaml` (the password through `secrets.env` on the volume, not
+through this repository), open the provider's port in the security group's
+egress rules, and take the `security__staffDeviceVerification` line out.
+
+### Updates
+
+Ghost publishes a minor version most weeks. In a Session Manager shell, or
+through Run Command:
+
+```sh
+sudo devposts-update 6.86.0
+```
+
+It pulls that version's image and takes a backup, then starts the version
+and waits for it to answer; if it does not, it starts the version of before
+again. Nothing updates by itself. MySQL and Caddy are pinned in
+`compose.yaml`; changing them there replaces the instance.
+
+### Backups
+
+`devposts-backup.timer` runs daily at 03:27 UTC: a `mysqldump` of Ghost's
+database, a copy of its content folder and the Ghost version that wrote
+them, in one archive, to `s3://devposts-backups-854439639386/daily/`. A
+copy is deleted after 90 days. The host can add a copy and cannot read or
+delete one; the bucket is versioned, so writing over a copy keeps the one
+of before.
+
+### Restore
+
+Everything published or changed after the backup is lost. With credentials
+that can read the bucket, make a presigned URL of the archive and hand it
+to the host:
+
+```sh
+aws s3 presign --region us-west-2 s3://devposts-backups-854439639386/daily/<archive> --expires-in 900
+# on the host:
+sudo devposts-restore '<that URL>'
+```
+
+It checks and unpacks the archive first. Then it stops Caddy and Ghost,
+dumps the database of now, replaces the database and the content folder,
+and starts them again. A backup taken on a newer Ghost than the host runs
+is refused: run `devposts-update <that version>` first.
+
+What was there before stays on the volume, for a person to delete when the
+restore is confirmed: `/srv/devposts/backup/before-restore-<time>.sql` and
+`/srv/devposts/ghost.before-restore-<time>/`. To go back to them, or after
+a restore that failed halfway:
+
+```sh
+sudo devposts-compose stop caddy ghost
+sudo devposts-compose exec -T db sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS ghost; CREATE DATABASE ghost"'
+sudo devposts-compose exec -T db sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" ghost' < /srv/devposts/backup/before-restore-<time>.sql
+# only if the content folder was replaced (ghost.before-restore-<time> exists):
+sudo mv /srv/devposts/ghost /srv/devposts/ghost.failed && sudo mv /srv/devposts/ghost.before-restore-<time> /srv/devposts/ghost
+sudo devposts-compose up -d
+```
+
+If the data volume itself is lost: Terraform makes a new one and the
+bootstrap sets up a new site on it at `ghost_version_initial`. Bring that
+to the backup's Ghost version with `devposts-update`, then restore.
+
+### Not set up yet
+
+- **Mail** (above).
+- **Alerting** on the site and on the age of the newest backup.
+- **ActivityPub** (Ghost's "social web"): switched off in Ghost's settings.
+  Ghost's own Docker setup forwards `/.ghost/activitypub/` to a service
+  that Ghost runs for self-hosters; this host forwards nothing.

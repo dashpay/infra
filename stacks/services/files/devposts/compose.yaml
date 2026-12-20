@@ -1,0 +1,76 @@
+# The devposts site: Ghost, its database, and Caddy in front.
+#
+# Run it through devposts-compose, which supplies the three env files:
+# /etc/devposts/host.env, and secrets.env and version.env on the data volume.
+name: devposts
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEVPOSTS_HOSTNAME: ${DEVPOSTS_HOSTNAME:?}
+    volumes:
+      - /etc/devposts/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificate, so a new instance does not ask for another one.
+      - /srv/devposts/caddy/data:/data
+      - /srv/devposts/caddy/config:/config
+    depends_on:
+      - ghost
+    logging: *logging
+
+  ghost:
+    # Set by devposts-update, kept in version.env on the data volume.
+    image: ghost:${DEVPOSTS_GHOST_VERSION:?}-alpine
+    restart: unless-stopped
+    # Loopback only, for the host's own scripts: Caddy is the one way in.
+    ports:
+      - "127.0.0.1:2368:2368"
+    environment:
+      NODE_ENV: production
+      url: https://${DEVPOSTS_HOSTNAME:?}
+      database__client: mysql
+      database__connection__host: db
+      database__connection__user: ghost
+      database__connection__password: ${DEVPOSTS_DB_PASSWORD:?}
+      database__connection__database: ghost
+      # Ghost mails a code to a staff member who signs in from a new device.
+      # This site has no mail service yet, so that would lock everybody out.
+      # Take this line out when mail is configured (README, "Mail").
+      security__staffDeviceVerification: "false"
+    volumes:
+      - /srv/devposts/ghost:/var/lib/ghost/content
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+  db:
+    # The version Ghost's own Docker setup (TryGhost/ghost-docker) uses.
+    # Reachable from the other two containers only.
+    image: mysql:8.0.46
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DEVPOSTS_DB_ROOT_PASSWORD:?}
+      MYSQL_USER: ghost
+      MYSQL_PASSWORD: ${DEVPOSTS_DB_PASSWORD:?}
+      MYSQL_DATABASE: ghost
+    volumes:
+      - /srv/devposts/mysql:/var/lib/mysql
+    healthcheck:
+      # Over TCP, so it fails while the image's first-run server (socket
+      # only) is still setting the database up. ping needs no password.
+      test: mysqladmin ping -h 127.0.0.1 --silent
+      interval: 5s
+      start_period: 60s
+      retries: 60
+    logging: *logging
