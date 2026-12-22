@@ -102,7 +102,7 @@ as a file in memory).
 | `/srv/pr-hygiene/decisions/secrets/signin-client-secret` | The sign-in App's client secret, for root only. On the data volume, so it outlives the instance. Not in the backup |
 | `/etc/letsencrypt/live/decisions.services.dash.org/` | Its certificate, on the data volume like the other one |
 | `/etc/decisions/` | `host.env` and the nginx files |
-| `/usr/local/sbin/decisions-*` | `setup`, `run`, `deploy`, `tls`, `backup`, `secret` |
+| `/usr/local/sbin/decisions-*` | `setup`, `run`, `deploy`, `follow`, `tls`, `backup`, `secret` |
 
 The container listens on `127.0.0.1:8081`. It is a systemd unit, not a
 Compose service: `systemctl status decisions`, and its logs are in the
@@ -116,8 +116,35 @@ The image is `ghcr.io/dashpay/decisions-service`, which that repository's
 `Decisions service image` workflow publishes with each release. The package
 has to be public: the host pulls it without a login.
 
-The host does not follow the `stable` tag. To deploy, run the SSM document
-`decisions-deploy` with the digest of the image:
+**The host follows releases by itself.** `decisions-follow.timer` runs
+`/usr/local/sbin/decisions-follow` every five minutes. It asks the registry
+which image the tag `stable` names (that workflow moves the tag when a
+release is published) and, when that is not the image deployed, takes a
+backup and deploys it. Nothing outside the host is involved: no role, no
+document, no credential. `journalctl -u decisions-follow` says what it did;
+a run that found nothing new says nothing.
+
+- **Before each deploy** it sends a copy to S3 (as the daily backup does)
+  and leaves a second on the host,
+  `/srv/pr-hygiene/decisions/backup/pre-deploy.sqlite3`, with the image it
+  belongs to in `pre-deploy.image`. They stay until the next deploy.
+- **A release that does not start** is given up on until `stable` names
+  another image (`deploy/follow-failed` holds its digest; remove the file to
+  try again). The previous image is put back. If that no longer answers,
+  the release has changed the database and the older build refuses it: the
+  copy from before the deploy is put back, and what the release left is
+  kept as `backup/after-failed-deploy.sqlite3`.
+- **To stay on a version:** `sudo touch /srv/pr-hygiene/decisions/deploy/hold`.
+  The timer's runs do nothing until the file is removed. It is on the data
+  volume, so a new instance keeps it.
+- **To go to another version by hand:** set the hold, then
+  `sudo decisions-follow 0.5.0` (any tag of the image), which takes the
+  same backup first. Going back across a release that changed the database
+  does not work this way: restore a backup from before it ("Backups").
+- **Nobody is told** when a deploy fails; it is in the journal only.
+
+The SSM document `decisions-deploy` deploys one digest by hand, without a
+backup, and from outside the host:
 
 ```sh
 aws ssm send-command --document-name decisions-deploy \
@@ -128,13 +155,16 @@ aws ssm send-command --document-name decisions-deploy \
 The host pulls that digest, restarts the unit, waits for
 `/api/v1/health`, and goes back to the previous image if it does not
 answer. The digest of a release is at the end of the image workflow's
-"Build and push the image" step, and on the package's page.
+"Build and push the image" step, and on the package's page. Without the
+hold, the timer brings `stable` back within five minutes.
 
 Until someone runs it for the first time there is no image, and the name
 answers 502.
 
-To let a job in `dashpay/pr-status-viewer` run the document itself, so
-that publishing a release deploys it: create an environment there that only
+The host following `stable` makes the next step unnecessary; it is kept
+for a service that must not wait five minutes. To let a job in
+`dashpay/pr-status-viewer` run the document itself, so that publishing a
+release deploys it: create an environment there that only
 release tags can use, then set `github_repository` (and
 `github_environment`) in `decisions`. Output `decisions.deploy_role_arn` is
 the role for that job. Not before the environment exists: GitHub creates a
