@@ -65,6 +65,9 @@ variable "decisions" {
       here: it is put on the host with `sudo decisions-secret`, before or
       after, and until it is there the service runs without sign-in.
     backup_retention_days: days a daily copy of the register is kept.
+    wake_hook_url: the address of this service's wake hook on the status
+      console (https://<console>/api/hooks/<name>), which tells the host
+      when a release's image is published. Null leaves it to the timer.
     github_repository, github_environment: a job in this environment of this
       repository may run the deploy document. Null leaves that off, and
       deploys are run by an operator. Set it only once the environment
@@ -75,6 +78,7 @@ variable "decisions" {
     image_repository      = optional(string, "ghcr.io/dashpay/decisions-service")
     signin_client_id      = optional(string)
     backup_retention_days = optional(number, 90)
+    wake_hook_url         = optional(string)
     github_repository     = optional(string)
     github_environment    = optional(string, "production")
   })
@@ -88,6 +92,11 @@ variable "decisions" {
   validation {
     condition     = var.decisions == null ? true : var.decisions.signin_client_id == null ? true : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", var.decisions.signin_client_id))
     error_message = "signin_client_id is a GitHub App client id."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.wake_hook_url == null ? true : can(regex("^https://[A-Za-z0-9.-]+/api/hooks/[a-z][a-z0-9-]{0,39}$", var.decisions.wake_hook_url))
+    error_message = "wake_hook_url is https://<console>/api/hooks/<name>, with no /wait at the end."
   }
 
   validation {

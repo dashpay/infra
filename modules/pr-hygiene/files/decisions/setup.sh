@@ -46,8 +46,14 @@ systemctl enable decisions.service
 systemctl start --no-block decisions.service
 
 # Follows releases from here on. Its first runs find the service still
-# starting, or nothing deployed, and do nothing.
-systemctl enable --now decisions-follow.timer
+# starting, or nothing deployed, and do nothing. The wake listener starts
+# only when its token is on the data volume; without it the timer does the
+# work alone.
+id -u decisions-wake > /dev/null 2>&1 ||
+  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin decisions-wake
+systemctl enable --now decisions-follow.timer decisions-follow.path
+systemctl enable decisions-wake.service
+systemctl start --no-block decisions-wake.service
 
 install -d -m 0755 /var/lib/pr-hygiene
 touch /var/lib/pr-hygiene/decisions-set-up

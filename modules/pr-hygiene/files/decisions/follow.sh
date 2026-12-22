@@ -1,9 +1,11 @@
 #!/bin/bash
 # Follows releases of the decisions service. Asks the registry which image
 # the tag "stable" names, and when that is not the image deployed here: takes
-# a backup, then deploys it with decisions-deploy. Run every five minutes by
-# decisions-follow.timer. Nothing outside the host starts it and it holds no
-# credential: the image is public.
+# a backup, then deploys it with decisions-deploy. Started by
+# decisions-follow.path when the wake hook fires (decisions-wake), and every
+# 15 minutes by decisions-follow.timer in case a wake was lost. Nothing
+# outside the host reaches it and it holds no credential: the image is
+# public.
 #
 #   decisions-follow          what the timer runs
 #   decisions-follow 0.5.0    by hand: deploy another tag the same way

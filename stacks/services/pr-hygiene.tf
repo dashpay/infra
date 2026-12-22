@@ -42,6 +42,9 @@ module "pr_hygiene" {
     # The GitHub App "Dash Decisions" (dashpay, no permissions). Its client
     # secret is on the host: `sudo decisions-secret` (README, "Sign-in").
     signin_client_id = "Iv23liZo5dqxU59J7O4C"
+    # The status console's wake hook that the image workflow's webhook in
+    # dashpay/pr-status-viewer delivers to (README, "Deploys").
+    wake_hook_url = "https://status.testnet.networks.dash.org/api/hooks/decisions-release"
   }
 }
 
