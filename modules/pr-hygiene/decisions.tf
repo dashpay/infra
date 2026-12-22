@@ -10,10 +10,12 @@
 # bootstrap, so a failure in it does not hold that service up.
 #
 # The image is public, at var.decisions.image_repository, and always runs by
-# digest. The host follows releases by itself: a timer asks the registry
-# every five minutes which image the tag "stable" names and deploys it after
-# a backup (files/decisions/follow.sh). The SSM document below deploys one
-# digest by hand.
+# digest. The host follows releases by itself: decisions-follow asks the
+# registry which image the tag "stable" names and deploys it after a backup
+# (files/decisions/follow.sh). It is started by a wake hook of the status
+# console when GitHub announces the image (files/decisions/wake.sh), and by
+# a timer every 15 minutes in case a wake was lost. The SSM document below
+# deploys one digest by hand.
 
 locals {
   decisions_on = var.decisions != null
@@ -34,6 +36,8 @@ locals {
     "DEC_SERVICE_UID=${local.service_uid}",
     # Empty while sign-in is off.
     "DEC_SIGNIN_CLIENT_ID=${local.dec_signin ? var.decisions.signin_client_id : ""}",
+    # Empty while there is no wake hook: releases are then found by the timer.
+    "DEC_WAKE_URL=${try(coalesce(var.decisions.wake_hook_url), "")}",
     "",
   ])
 
@@ -151,20 +155,75 @@ locals {
 
     [Service]
     Type=oneshot
+    # The wake is taken off the spool before the look, so one that arrives
+    # during a run starts another when this one ends.
+    ExecStartPre=/bin/rm -f /run/decisions-wake/wake
     ExecStart=/usr/local/sbin/decisions-follow
     TimeoutStartSec=900
   EOT
 
+  # The fallback: a wake makes a deploy prompt, this makes it certain.
   dec_timer_follow = <<-EOT
     [Unit]
-    Description=Look for a new release of the decisions service every five minutes
+    Description=Look for a new release of the decisions service every 15 minutes
 
     [Timer]
-    OnCalendar=*:0/5
-    RandomizedDelaySec=60
+    OnCalendar=*:0/15
+    RandomizedDelaySec=120
 
     [Install]
     WantedBy=timers.target
+  EOT
+
+  dec_path_follow = <<-EOT
+    [Unit]
+    Description=Look for a new release of the decisions service when the wake hook fires
+
+    [Path]
+    DirectoryNotEmpty=/run/decisions-wake
+    Unit=decisions-follow.service
+
+    [Install]
+    WantedBy=multi-user.target
+  EOT
+
+  # The listener: one outbound HTTPS request at a time, as a user that can
+  # do nothing else here. Its token is on the data volume, so a new instance
+  # has it; while there is none the unit does not start and the timer does
+  # the work alone. The spool is kept over a restart, so a wake that is
+  # waiting is not lost with it.
+  dec_unit_wake = <<-EOT
+    [Unit]
+    Description=Wake listener of the decisions service (asks the status console; GitHub does not reach this host through it)
+    After=network-online.target
+    Wants=network-online.target
+    RequiresMountsFor=/srv/pr-hygiene
+    ConditionPathExists=/srv/pr-hygiene/decisions/secrets/wake-token
+
+    [Service]
+    Type=exec
+    User=decisions-wake
+    Group=decisions-wake
+    ExecStart=/usr/local/sbin/decisions-wake
+    Restart=always
+    RestartSec=15
+    RuntimeDirectory=decisions-wake
+    RuntimeDirectoryMode=0755
+    RuntimeDirectoryPreserve=yes
+    StateDirectory=decisions-wake
+    StateDirectoryMode=0700
+    LoadCredential=token:/srv/pr-hygiene/decisions/secrets/wake-token
+    UMask=0022
+    NoNewPrivileges=yes
+    ProtectSystem=strict
+    ProtectHome=yes
+    PrivateTmp=yes
+    PrivateDevices=yes
+    CapabilityBoundingSet=
+    MemoryMax=64M
+
+    [Install]
+    WantedBy=multi-user.target
   EOT
 
   dec_write_files = local.decisions_on ? [
@@ -178,6 +237,7 @@ locals {
     { path = "/usr/local/sbin/decisions-backup", permissions = "0755", content = file("${path.module}/files/decisions/backup.sh") },
     { path = "/usr/local/sbin/decisions-secret", permissions = "0755", content = file("${path.module}/files/decisions/secret.sh") },
     { path = "/usr/local/sbin/decisions-follow", permissions = "0755", content = file("${path.module}/files/decisions/follow.sh") },
+    { path = "/usr/local/sbin/decisions-wake", permissions = "0755", content = file("${path.module}/files/decisions/wake.sh") },
     { path = "/etc/systemd/system/decisions-setup.service", permissions = "0644", content = local.dec_unit_setup },
     { path = "/etc/systemd/system/decisions.service", permissions = "0644", content = local.dec_unit_service },
     { path = "/etc/systemd/system/decisions-tls.service", permissions = "0644", content = local.dec_unit_tls },
@@ -185,6 +245,8 @@ locals {
     { path = "/etc/systemd/system/decisions-backup.timer", permissions = "0644", content = local.dec_timer_backup },
     { path = "/etc/systemd/system/decisions-follow.service", permissions = "0644", content = local.dec_unit_follow },
     { path = "/etc/systemd/system/decisions-follow.timer", permissions = "0644", content = local.dec_timer_follow },
+    { path = "/etc/systemd/system/decisions-follow.path", permissions = "0644", content = local.dec_path_follow },
+    { path = "/etc/systemd/system/decisions-wake.service", permissions = "0644", content = local.dec_unit_wake },
   ] : []
 
   # After the bootstrap unit's own lines, which run daemon-reload first.
