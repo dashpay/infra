@@ -9,9 +9,11 @@
 # document. Its setup is a unit of its own that runs after the PR Hygiene
 # bootstrap, so a failure in it does not hold that service up.
 #
-# The image is public, at var.decisions.image_repository, and is deployed by
-# digest through the SSM document below. The host does not follow a tag: what
-# runs changes only when someone runs the document.
+# The image is public, at var.decisions.image_repository, and always runs by
+# digest. The host follows releases by itself: a timer asks the registry
+# every five minutes which image the tag "stable" names and deploys it after
+# a backup (files/decisions/follow.sh). The SSM document below deploys one
+# digest by hand.
 
 locals {
   decisions_on = var.decisions != null
@@ -137,6 +139,34 @@ locals {
     WantedBy=timers.target
   EOT
 
+  # The longest run: a backup, then decisions-deploy's 420 s, then putting
+  # the database back.
+  dec_unit_follow = <<-EOT
+    [Unit]
+    Description=Deploy a new release of the decisions service when there is one
+    Requires=docker.service
+    After=docker.service network-online.target
+    Wants=network-online.target
+    RequiresMountsFor=/srv/pr-hygiene
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/sbin/decisions-follow
+    TimeoutStartSec=900
+  EOT
+
+  dec_timer_follow = <<-EOT
+    [Unit]
+    Description=Look for a new release of the decisions service every five minutes
+
+    [Timer]
+    OnCalendar=*:0/5
+    RandomizedDelaySec=60
+
+    [Install]
+    WantedBy=timers.target
+  EOT
+
   dec_write_files = local.decisions_on ? [
     { path = "/etc/decisions/host.env", permissions = "0644", content = local.dec_host_env },
     { path = "/etc/decisions/nginx-http.conf", permissions = "0644", content = templatefile("${path.module}/files/decisions/nginx-http.conf.tftpl", local.dec_nginx_vars) },
@@ -147,11 +177,14 @@ locals {
     { path = "/usr/local/sbin/decisions-tls", permissions = "0755", content = file("${path.module}/files/decisions/tls.sh") },
     { path = "/usr/local/sbin/decisions-backup", permissions = "0755", content = file("${path.module}/files/decisions/backup.sh") },
     { path = "/usr/local/sbin/decisions-secret", permissions = "0755", content = file("${path.module}/files/decisions/secret.sh") },
+    { path = "/usr/local/sbin/decisions-follow", permissions = "0755", content = file("${path.module}/files/decisions/follow.sh") },
     { path = "/etc/systemd/system/decisions-setup.service", permissions = "0644", content = local.dec_unit_setup },
     { path = "/etc/systemd/system/decisions.service", permissions = "0644", content = local.dec_unit_service },
     { path = "/etc/systemd/system/decisions-tls.service", permissions = "0644", content = local.dec_unit_tls },
     { path = "/etc/systemd/system/decisions-backup.service", permissions = "0644", content = local.dec_unit_backup },
     { path = "/etc/systemd/system/decisions-backup.timer", permissions = "0644", content = local.dec_timer_backup },
+    { path = "/etc/systemd/system/decisions-follow.service", permissions = "0644", content = local.dec_unit_follow },
+    { path = "/etc/systemd/system/decisions-follow.timer", permissions = "0644", content = local.dec_timer_follow },
   ] : []
 
   # After the bootstrap unit's own lines, which run daemon-reload first.

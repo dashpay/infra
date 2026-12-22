@@ -45,6 +45,10 @@ systemctl start --no-block decisions-tls.service
 systemctl enable decisions.service
 systemctl start --no-block decisions.service
 
+# Follows releases from here on. Its first runs find the service still
+# starting, or nothing deployed, and do nothing.
+systemctl enable --now decisions-follow.timer
+
 install -d -m 0755 /var/lib/pr-hygiene
 touch /var/lib/pr-hygiene/decisions-set-up
 echo "decisions setup complete"
