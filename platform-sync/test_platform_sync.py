@@ -438,6 +438,13 @@ class Images(OnHost):
         self.s.reject({"id": "r5", "network": "testnet"}, "failed", "x")
         self.assertEqual(self.s.state["last_request"]["id"], "r5")
 
+    def test_a_result_says_what_was_asked_for(self):
+        # release_watch.answers compares these with what it asked for.
+        res = self.ask("r6", tenderdash="dashpay/tenderdash:absent")
+        self.assertEqual((res["id"], res["network"], res["requestedImage"], res["requestedTenderdashImage"]),
+                         ("r6", "testnet", "dashpay/drive:1", "dashpay/tenderdash:absent"))
+        self.assertGreaterEqual(ps.parse_iso(res["finishedAt"]), ps.parse_iso(res["requestedAt"]))
+
 
 if __name__ == "__main__":
     unittest.main()

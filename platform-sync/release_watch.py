@@ -187,6 +187,38 @@ def result_line(network, res):
     return f"• *{network}*: not run ({esc(result or 'unknown')}: {esc(reason or 'no reason given')})."
 
 
+def answers(asked, res, network):
+    """Why a result file is not the answer to a request, or None when it is.
+
+    A result is found by its id alone, and ids repeat: a release that is followed again gets
+    the id it had before, and the result of that time is kept for a week. So the file must
+    also say that it was asked for the same images, and must not be older than the request.
+
+    `asked` is what was noted when the request was filed: id, time, the two images. An image
+    that is None is not compared, and neither is the time of a request made by hand, which
+    may have ended before it was added (add --request).
+    """
+    if not isinstance(res, dict) or res.get("id") != asked["id"] or res.get("network") != network:
+        return "it does not name this request"
+    drive = res.get("requestedImage")
+    if drive == "auto":  # a request by hand: what "auto" came to
+        drive = (res.get("image") or {}).get("ref")
+    if asked.get("image") and drive != asked["image"]:
+        return f"it is about the Drive image {str(drive)[:120]!r}, not {asked['image']!r}"
+    # A daemon from before 2026-12-26 did not note the Tenderdash image it was asked for,
+    # only the one it started. Where it noted neither there is nothing to compare.
+    td = res["requestedTenderdashImage"] if "requestedTenderdashImage" in res else res.get("tenderdashImage")
+    if asked.get("tenderdash") and td != asked["tenderdash"] and ("requestedTenderdashImage" in res or td):
+        return f"it is about the Tenderdash image {str(td)[:120]!r}, not {asked['tenderdash']!r}"
+    if not asked.get("byHand"):
+        try:
+            if ps.parse_iso(res["finishedAt"]) < ps.parse_iso(asked["at"]):
+                return f"it ended at {res['finishedAt']}, before this request was made"
+        except (KeyError, TypeError, ValueError):
+            return "it does not say when it ended"
+    return None
+
+
 # ---- the outside world --------------------------------------------------
 def get(url, headers=None, timeout=20):
     """(status, body). An HTTP error is a status, not an exception; no answer is status 0."""
@@ -555,8 +587,9 @@ class Watch:
             if self.dry:
                 ps.log(f"{name(rel)}: would request {req}")
                 continue
+            at = ps.iso()  # before the file is there: its result cannot be older than this
             ps.write_json(f"{self.requests}/{rid}.json", req, 0o644)
-            rel["requests"][network] = {"id": rid, "at": ps.iso(), "image": drive}
+            rel["requests"][network] = {"id": rid, "at": at, "image": drive, "tenderdash": td}
             ps.log(f"{name(rel)}: requested {rid}")
             asked.append(f"{network} with `{drive}`")
         if asked and rel.get("with"):
@@ -587,8 +620,9 @@ class Watch:
             if self.dry:
                 ps.log(f"{rel['tag']}: would request {req}")
                 continue
+            at = ps.iso()  # before the file is there: its result cannot be older than this
             ps.write_json(f"{self.requests}/{rid}.json", req, 0o644)
-            rel["requests"][network] = {"id": rid, "at": ps.iso()}
+            rel["requests"][network] = {"id": rid, "at": at, "image": image, "tenderdash": td}
             ps.log(f"{rel['tag']}: requested {rid}")
         if all(n in rel["requests"] for n in self.c["networks"]):
             rel["stage"] = "requested"
@@ -599,12 +633,31 @@ class Watch:
                           f"`{image}` with `{td}`. It takes two to three hours.")
 
     # ---- results --------------------------------------------------------
+    def asked(self, rel, r):
+        """What one request of this release asked for, as answers() takes it.
+
+        A request noted before 2026-12-26 did not keep its images: they are the release's own.
+        Of a replay that was asked for by hand only the image this release is about is known.
+        """
+        by_hand = bool(r.get("byHand"))
+        if is_td(rel):
+            image, td = r.get("image"), r.get("tenderdash") or f"{self.c['tenderdash']['image']}:{rel['version']}"
+        else:
+            image = r.get("image") or f"{self.c['image']}:{rel['version']}"
+            td = r.get("tenderdash") or (None if by_hand else rel.get("tenderdash"))
+        return {"id": r["id"], "at": r["at"], "image": image, "tenderdash": td, "byHand": by_hand}
+
     def collect(self, rel):
         for network, r in rel["requests"].items():
             if network in rel["results"]:
                 continue
             res = ps.read_json(f"{self.status_dir}/results/{r['id']}.json")
-            if res and res.get("result"):
+            res = res if isinstance(res, dict) and res.get("result") else None
+            why = answers(self.asked(rel, r), res, network) if res else None
+            if why and r.get("notTaken") != why:  # said once, in the journal: the file may yet be replaced
+                r["notTaken"] = why
+                ps.log(f"{name(rel)}: the result file of {r['id']} is not this request's: {why}")
+            if res and not why:
                 kept = {k: res.get(k) for k in ("id", "result", "reason", "height", "referenceHeight", "durationSeconds",
                                                 "restarts", "compared", "startedAt", "finishedAt")}
                 try:
@@ -700,7 +753,7 @@ def main(argv=None):
         if args.tag not in w.state[known]:
             w.state[known].append(args.tag)
         if given:
-            rel["requests"] = {n: {"id": rid, "at": ps.iso()} for n, rid in given.items()}
+            rel["requests"] = {n: {"id": rid, "at": ps.iso(), "byHand": True} for n, rid in given.items()}
             rel["stage"] = "requested"
             if not args.quiet:
                 w.say(rel, f"*{'Tenderdash' if td else 'Platform'} {args.tag}* (<{rel['url']}|release>): a replay from "

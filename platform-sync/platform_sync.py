@@ -761,7 +761,10 @@ class Sync:
             shutil.rmtree(os.path.join(base, old), ignore_errors=True)
 
     def start_run(self, req):
-        run = {"id": req["id"], "network": self.net, "requestedImage": req["image"], "requestedAt": iso(),
+        # A result says what was asked for: whoever waits for it checks that it is the answer
+        # to their request and not an earlier one's of the same id (release_watch.answers).
+        run = {"id": req["id"], "network": self.net, "requestedImage": req["image"],
+               "requestedTenderdashImage": req.get("tenderdash_image"), "requestedAt": iso(),
                "result": None, "reason": None, "bytes": {}}
         log(f"run {run['id']}: requested image {req['image']}")
         # Claim it on disk before the request file goes: a daemon that dies from here on

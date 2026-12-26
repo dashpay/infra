@@ -79,6 +79,16 @@ networks:
    gets its request when it is free.
 4. It posts each network's result when the daemon has written it.
 
+A result file is found by the request's id, and ids repeat: a release that is
+followed a second time gets the id it had the first time, and results are kept
+for a week. So a result is taken only if it is that request's answer: it names
+the id and the network, it was asked for the same Drive and Tenderdash images,
+and it did not end before the request was made. A file that is not is left
+where it is and the journal says why; if nothing else arrives within 26 hours
+the thread says that no result arrived. A replay that was asked for by hand
+and handed over with `add --request` may have ended already, so only its
+image is compared.
+
 What it does not do:
 
 - **Stable releases** (`v5.1.0`, `v5.1.1`) are announced in Slack (`announce_pattern`)

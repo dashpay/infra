@@ -1,4 +1,6 @@
 """python3 -m unittest platform-sync/test_release_watch.py"""
+import contextlib
+import io
 import json
 import os
 import re
@@ -154,6 +156,14 @@ class Pass(unittest.TestCase):
     def requests(self):
         return sorted(os.listdir(f"{self.root}/spool/requests"))
 
+    def result(self, rid, result="passed", **more):
+        """The result the daemon writes for a request that is in the spool. It says what it
+        was asked for and when it ended, which is what makes it that request's answer."""
+        req = ps.read_json(f"{self.root}/spool/requests/{rid}.json")
+        ps.write_json(f"{self.root}/spool/status/results/{rid}.json", {
+            "id": rid, "network": req["network"], "requestedImage": req["image"],
+            "requestedTenderdashImage": req["tenderdash_image"], "result": result, "finishedAt": ps.iso(), **more})
+
     def rel(self, tag):
         return ps.read_json(f"{self.root}/state/release-watch.json")["releases"][tag]
 
@@ -264,13 +274,11 @@ class Pass(unittest.TestCase):
         self.assertIn("Replay from genesis requested on testnet and mainnet", self.sent[1][1])
         self.w.tick()
         self.assertEqual(len(self.sent), 2)
-        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-mainnet.json",
-                      {"id": "release-5.1.0-rc.1-mainnet", "result": "passed", "height": 10, "durationSeconds": 600})
+        self.result("release-5.1.0-rc.1-mainnet", height=10, durationSeconds=600)
         self.w.tick()
         self.assertIn("*mainnet*: passed", self.sent[2][1])
         self.assertEqual(self.rel("v5.1.0-rc.1")["stage"], "requested")
-        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-testnet.json",
-                      {"id": "release-5.1.0-rc.1-testnet", "result": "failed", "reason": "AppHash mismatch"})
+        self.result("release-5.1.0-rc.1-testnet", "failed", reason="AppHash mismatch")
         self.w.tick()
         self.assertIn("*testnet*: *FAILED*: AppHash mismatch", self.sent[3][1])
         self.assertEqual(self.rel("v5.1.0-rc.1")["stage"], "done")
@@ -345,11 +353,11 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(len(self.requests()), 2)  # still only rc.1's, although the status files say "following"
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.result(f"release-5.1.0-rc.1-{n}")
         self.w.tick()
         self.w.tick()
         self.assertEqual(len(self.requests()), 4)
-        self.assertEqual(len([t for _, t in self.sent if "passed" in t]), 2)  # a bare result is still passed on
+        self.assertEqual(len([t for _, t in self.sent if "passed" in t]), 2)  # a result without figures is still passed on
 
     def test_slack_away_does_not_stop_the_replay(self):
         def down(text, thread=None):
@@ -373,6 +381,100 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(self.rel("v5.1.0-rc.1")["stage"], "abandoned")
         self.assertIn("Gave up after 72 hours", self.sent[-1][1])
+
+    # ---- a result is taken only if it answers the request that was filed --------
+    def requested(self, tag="v5.1.0-rc.1"):
+        self.publish(tag)
+        self.hub = {f"dashpay/drive:{tag[1:]}": True, "dashpay/tenderdash:2.0.0-dev.3": True}
+        self.w.tick()
+        self.assertEqual(len(self.requests()), 2)
+        self.said = len(self.sent)
+
+    def test_a_result_older_than_the_request_is_not_its_answer(self):
+        # The id of a release is always the same. A result of last week's replay of it is still there.
+        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-testnet.json", {
+            "id": "release-5.1.0-rc.1-testnet", "network": "testnet", "requestedImage": "dashpay/drive:5.1.0-rc.1",
+            "requestedTenderdashImage": "dashpay/tenderdash:2.0.0-dev.3", "result": "passed", "height": 5,
+            "finishedAt": ps.iso(ps.now() - ps.dt.timedelta(days=3))})
+        self.requested()
+        self.w.tick()
+        self.assertEqual(len(self.sent), self.said)            # not passed on as this replay's result
+        self.assertNotIn("testnet", self.rel("v5.1.0-rc.1")["results"])
+        self.assertIn("before this request was made", self.rel("v5.1.0-rc.1")["requests"]["testnet"]["notTaken"])
+        self.result("release-5.1.0-rc.1-testnet", "failed", reason="AppHash mismatch")   # the daemon writes the new one
+        self.w.tick()
+        self.assertIn("*testnet*: *FAILED*: AppHash mismatch", self.sent[-1][1])
+
+    def test_a_result_about_another_image_is_not_its_answer(self):
+        self.requested()
+        rid = "release-5.1.0-rc.1-testnet"
+        for other in ({"requestedImage": "dashpay/drive:5.0.0"}, {"requestedImage": "auto"}, {"requestedImage": None},
+                      {"requestedTenderdashImage": "dashpay/tenderdash:1.0.0"}, {"requestedTenderdashImage": None},
+                      {"network": "mainnet"}, {"id": "release-5.1.0-rc.1-mainnet"}, {"finishedAt": None},
+                      {"finishedAt": "yesterday"}):
+            self.result(rid, **other)
+            self.w.tick()
+            self.assertEqual(len(self.sent), self.said, other)
+            self.assertNotIn("testnet", self.rel("v5.1.0-rc.1")["results"], other)
+        ps.write_json(f"{self.root}/spool/status/results/{rid}.json", ["passed"])   # not even an object
+        self.w.tick()
+        self.assertEqual(len(self.sent), self.said)
+        self.result(rid)
+        self.w.tick()
+        self.assertIn("*testnet*: passed", self.sent[-1][1])
+
+    def test_a_result_that_is_never_its_answer_is_reported_as_missing(self):
+        self.requested()
+        self.result("release-5.1.0-rc.1-testnet", requestedImage="dashpay/drive:5.0.0")
+        self.result("release-5.1.0-rc.1-mainnet")
+        self.w.tick()
+        r = self.w.state["releases"]["v5.1.0-rc.1"]["requests"]["testnet"]
+        r["at"] = ps.iso(ps.now() - ps.dt.timedelta(hours=27))
+        self.w.tick()
+        self.assertIn("*testnet*: no result arrived", self.sent[-1][1])
+        self.assertEqual(self.rel("v5.1.0-rc.1")["stage"], "done")
+
+    def test_a_request_noted_before_this_check_is_still_answered(self):
+        # A watcher from before 2026-12-26 noted only the id and the time, and the daemon of
+        # that time noted the Tenderdash image it started, not the one it was asked for.
+        self.requested()
+        for n in ("testnet", "mainnet"):
+            r = self.w.state["releases"]["v5.1.0-rc.1"]["requests"][n]
+            self.w.state["releases"]["v5.1.0-rc.1"]["requests"][n] = {"id": r["id"], "at": r["at"]}
+        old = {"id": "release-5.1.0-rc.1-testnet", "network": "testnet", "requestedImage": "dashpay/drive:5.1.0-rc.1",
+               "result": "passed", "finishedAt": ps.iso()}
+        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-testnet.json",
+                      {**old, "tenderdashImage": "dashpay/tenderdash:1.0.0"})
+        self.w.tick()
+        self.assertEqual(len(self.sent), self.said)            # it started another Tenderdash
+        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-testnet.json",
+                      {**old, "tenderdashImage": "dashpay/tenderdash:2.0.0-dev.3"})
+        ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-mainnet.json",
+                      {**old, "id": "release-5.1.0-rc.1-mainnet", "network": "mainnet", "result": "failed",
+                       "reason": "Core is still syncing (5/9)"})   # ended before it started anything
+        self.w.tick()
+        self.assertEqual(len(self.sent), self.said + 2)
+        self.assertEqual(self.rel("v5.1.0-rc.1")["stage"], "done")
+
+    def test_a_replay_asked_for_by_hand_may_have_ended_before_it_was_added(self):
+        config = f"{self.root}/config.json"
+        ps.write_json(config, {"root": self.root})
+        self.w.save()
+        done = {"id": "manual-1-testnet", "network": "testnet", "requestedImage": "auto", "requestedTenderdashImage": None,
+                "image": {"ref": "dashpay/drive:5.1.0-rc.3"}, "result": "passed", "height": 7,
+                "finishedAt": ps.iso(ps.now() - ps.dt.timedelta(hours=5))}
+        ps.write_json(f"{self.root}/spool/status/results/manual-1-testnet.json", done)
+        ps.write_json(f"{self.root}/spool/status/results/manual-1-mainnet.json",
+                      {**done, "id": "manual-1-mainnet", "network": "mainnet", "image": {"ref": "dashpay/drive:5.0.0"}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            rw.main(["--config", config, "add", "--tag", "v5.1.0-rc.3", "--quiet",
+                     "--request", "testnet=manual-1-testnet", "--request", "mainnet=manual-1-mainnet"])
+        self.w.state = ps.read_json(self.w.state_file)
+        self.assertTrue(self.w.state["releases"]["v5.1.0-rc.3"]["requests"]["testnet"]["byHand"])
+        self.w.tick()
+        results = self.rel("v5.1.0-rc.3")["results"]
+        self.assertEqual(results["testnet"]["result"], "passed")   # five hours old, and taken
+        self.assertNotIn("mainnet", results)                       # a replay of another Drive is not this release's
 
     def test_dry_run_writes_nothing(self):
         self.publish("v5.1.0-rc.1")
@@ -430,10 +532,8 @@ class Pass(unittest.TestCase):
         self.assertEqual(self.sent[1][0], "111.222")
         self.assertIn("testnet with `dashpay/drive:5.1.2-rc.1` and mainnet with `dashpay/drive:5.1.1`", self.sent[1][1])
         self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "requested")
-        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-testnet.json",
-                      {"id": "tenderdash-2.1.0-dev.1-testnet", "result": "passed", "height": 10, "durationSeconds": 600})
-        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-mainnet.json",
-                      {"id": "tenderdash-2.1.0-dev.1-mainnet", "result": "failed", "reason": "stalled"})
+        self.result("tenderdash-2.1.0-dev.1-testnet", height=10, durationSeconds=600)
+        self.result("tenderdash-2.1.0-dev.1-mainnet", "failed", reason="stalled")
         self.w.tick()
         self.assertEqual(len(self.sent), 4)
         self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "done")
@@ -459,7 +559,7 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(self.requests(), ["release-5.1.0-rc.1-mainnet.json", "release-5.1.0-rc.1-testnet.json"])
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.result(f"release-5.1.0-rc.1-{n}")
         self.w.tick()
         self.w.tick()
         self.assertEqual(len(self.requests()), 4)
@@ -471,7 +571,7 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(self.requests(), ["tenderdash-2.1.0-dev.1-testnet.json"])
         self.assertTrue(any("*mainnet*: not run" in t and "no replay has passed" in t for _, t in self.sent))
-        ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-testnet.json", {"result": "passed"})
+        self.result("tenderdash-2.1.0-dev.1-testnet")
         self.w.tick()
         self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1")["stage"], "done")
 
@@ -490,7 +590,7 @@ class Pass(unittest.TestCase):
         self.w.tick()
         self.assertEqual(self.requests(), ["release-5.1.0-rc.1-mainnet.json", "release-5.1.0-rc.1-testnet.json"])
         for n in ("testnet", "mainnet"):                # Platform runs as it ships, to its end
-            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.result(f"release-5.1.0-rc.1-{n}")
             self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1")
         self.w.tick()
         self.w.tick()
@@ -521,13 +621,12 @@ class Pass(unittest.TestCase):
         self.assertEqual(len(self.requests()), 2)
         later = ps.iso(ps.now() + ps.dt.timedelta(hours=3))
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-{n}.json",
-                          {"result": "passed", "finishedAt": later})
+            self.result(f"tenderdash-2.1.0-dev.1-{n}", finishedAt=later)
         self.w.tick()
         self.w.tick()
         self.assertEqual(len(self.requests()), 4)       # now Platform, as it ships
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": platform_result})
+            self.result(f"release-5.1.0-rc.1-{n}", platform_result)
             self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1" if platform_result == "passed" else "dashpay/drive:5.0.9",
                         last=platform_result)
         self.w.tick()
@@ -543,7 +642,7 @@ class Pass(unittest.TestCase):
         said = [t for thread, t in self.sent if "once more, with the new Drive" in t]
         self.assertEqual(len(said), 2)                  # one for each network, in the release's thread
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-with-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.result(f"tenderdash-2.1.0-dev.1-with-5.1.0-rc.1-{n}")
         self.w.tick()
         self.w.tick()
         self.assertEqual(self.rel("tenderdash/v2.1.0-dev.1@5.1.0-rc.1")["stage"], "done")
@@ -560,15 +659,16 @@ class Pass(unittest.TestCase):
         self.hub = {"dashpay/tenderdash:2.1.0-dev.1": True, "dashpay/drive:5.1.0-rc.1": True,
                     "dashpay/tenderdash:2.0.0-dev.3": True}
         self.w.tick()
+        # The replay was asked for two hours ago and ended an hour ago.
         earlier = ps.iso(ps.now() - ps.dt.timedelta(hours=1))
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/tenderdash-2.1.0-dev.1-{n}.json",
-                          {"result": "passed", "finishedAt": earlier})
+            self.w.state["releases"]["tenderdash/v2.1.0-dev.1"]["requests"][n]["at"] = ps.iso(ps.now() - ps.dt.timedelta(hours=2))
+            self.result(f"tenderdash-2.1.0-dev.1-{n}", finishedAt=earlier)
         self.w.tick()
         self.publish("v5.1.0-rc.1")
         self.w.tick()
         for n in ("testnet", "mainnet"):
-            ps.write_json(f"{self.root}/spool/status/results/release-5.1.0-rc.1-{n}.json", {"result": "passed"})
+            self.result(f"release-5.1.0-rc.1-{n}")
             self.status(n, "following", passed="dashpay/drive:5.1.0-rc.1")
         self.w.tick()
         self.w.tick()
