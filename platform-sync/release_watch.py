@@ -83,7 +83,6 @@ UA = "platform-sync-release-watch"
 # 259) the TRIGGER_* variables were seen to keep naming whichever unit started a service first.
 WOKEN = "/run/platform-sync-release-watch.woken"
 ATOM = "{http://www.w3.org/2005/Atom}"
-VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+)\.(\d+))?$")
 TENDERDASH_RE = re.compile(r"image:\s*'(dashpay/tenderdash:[A-Za-z0-9._-]+)'")
 OPEN = ("waiting", "ready", "requested")
 # Releases of the second line are kept under this prefix, so that a tag both repositories
@@ -104,14 +103,8 @@ def feed_tags(xml):
     return out
 
 
-def version_key(tag):
-    """Orders the releases of one line. None for a tag that is not a version."""
-    m = VERSION_RE.fullmatch(tag or "")  # fullmatch: a tag with a trailing newline is not a version
-    if not m:
-        return None
-    major, minor, patch, label, n = m.groups()
-    # A release without a label is newer than any prerelease of the same number.
-    return (int(major), int(minor), int(patch), 1 if label is None else 0, label or "", int(n or 0))
+# The order of releases is the daemon's: what "auto" takes for the newest is decided by it too.
+version_key = ps.version_key
 
 
 def superseded_by(tag, others):

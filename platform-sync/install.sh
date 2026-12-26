@@ -9,7 +9,15 @@ set -euo pipefail
 
 S=/srv/platform-sync
 SIZE=${SIZE:-120G}
-DASHMATE_URL=${DASHMATE_URL:-https://github.com/dashpay/platform/releases/download/v5.1.0-dev.2/dashmate-v5.1.0-dev.2-3a5da22021-linux-x64.tar.gz}
+# The dashmate tarball and its sha256. What is in it is unpacked and run as root below, so a
+# download that does not have this sum is not unpacked. The sum is the one GitHub publishes
+# beside the asset on the release page (and as "digest" in its API), read on 2026-12-26; the
+# release carries no checksum file of its own for dashmate. Another DASHMATE_URL needs its
+# own DASHMATE_SHA256.
+DASHMATE_PINNED_URL=https://github.com/dashpay/platform/releases/download/v5.1.0-dev.2/dashmate-v5.1.0-dev.2-3a5da22021-linux-x64.tar.gz
+DASHMATE_PINNED_SHA256=b20e27539aa7b8bb698e10d643c284eaa99dbe804895c8aed549f7cd46a23bbe
+DASHMATE_URL=${DASHMATE_URL:-$DASHMATE_PINNED_URL}
+if [ "$DASHMATE_URL" = "$DASHMATE_PINNED_URL" ]; then DASHMATE_SHA256=${DASHMATE_SHA256:-$DASHMATE_PINNED_SHA256}; fi
 # The mainnet observer on this host: the only peer the mainnet stack talks to.
 OBSERVER_TD_RPC=${OBSERVER_TD_RPC:-http://127.0.0.1:26657}
 TESTNET_SUBNET=172.30.24.0/24
@@ -59,7 +67,16 @@ chmod 700 "$S"/{home,data,state,runs}
 
 # 2. dashmate, as a renderer of configuration. It is never used to start or stop anything.
 if [ ! -x "$S/dashmate/bin/dashmate" ] || [ "$(cat "$S/dl/url" 2>/dev/null)" != "$DASHMATE_URL" ]; then
+  if [ -z "${DASHMATE_SHA256:-}" ]; then
+    echo "DASHMATE_URL is not the tarball this script pins: set DASHMATE_SHA256 to its sha256 too." >&2
+    exit 2
+  fi
   curl -fsSL -o "$S/dl/dashmate.tgz" "$DASHMATE_URL"
+  # Checked before anything of it is unpacked. The dashmate that is installed stays as it is.
+  if ! echo "$DASHMATE_SHA256  $S/dl/dashmate.tgz" | sha256sum -c --quiet -; then
+    echo "$DASHMATE_URL does not have the sha256 $DASHMATE_SHA256: not unpacked. It is left in $S/dl/dashmate.tgz to be looked at." >&2
+    exit 1
+  fi
   rm -rf "$S/dashmate" && mkdir -p "$S/dashmate"
   tar -xzf "$S/dl/dashmate.tgz" -C "$S/dashmate" --strip-components=1
   echo "$DASHMATE_URL" > "$S/dl/url"

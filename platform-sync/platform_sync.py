@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULTS = {
@@ -38,10 +39,11 @@ DEFAULTS = {
         "tip_lag_blocks": 2,
         "core_wait_minutes": 3,     # for a Core that was just restarted, not for a first sync
     },
-    # What "auto" means: the newest published tag of the Drive image that looks
-    # like a release, prereleases included. The images Platform CI builds for
-    # each commit cannot be used: they are dev-profile builds that write SDK
-    # test data into the genesis state, so they never match a real network.
+    # What "auto" means: the highest version among the published tags of the
+    # Drive image that look like a release, prereleases included. The images
+    # Platform CI builds for each commit cannot be used: they are dev-profile
+    # builds that write SDK test data into the genesis state, so they never
+    # match a real network.
     "auto": {
         "image": "dashpay/drive",
         "tag_pattern": r"^\d+\.\d+\.\d+(-(dev|alpha|beta|rc)\.\d+)?$",
@@ -267,14 +269,44 @@ def rate(samples, window=600):
     return (h1 - h0) / (t1 - t0) if t1 > t0 and h1 >= h0 else None
 
 
+VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+)\.(\d+))?$")
+
+
+def version_key(tag):
+    """Orders the releases of one line. None for a tag that is not a version."""
+    m = VERSION_RE.fullmatch(tag) if isinstance(tag, str) else None  # fullmatch: no trailing newline
+    if not m:
+        return None
+    major, minor, patch, label, n = m.groups()
+    # A release without a label is newer than any prerelease of the same number.
+    return (int(major), int(minor), int(patch), 1 if label is None else 0, label or "", int(n or 0))
+
+
 class Registry:
-    """Just enough of the registry API to ask whether a tag exists and how big it is."""
+    """Just enough of the registry API to list the tags, ask whether one exists and how big it is."""
     ACCEPT = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
               "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
 
     def __init__(self, image):
         self.host, self.repo = image.split("/", 1) if "." in image.split("/")[0] else ("registry-1.docker.io", image)
         self._token = None
+
+    def tags(self, pages=20):
+        """The name of every tag. A registry may hand them out in pages and name the next one
+        in a Link header; it is followed only within this registry, and not for ever."""
+        out, url = [], f"https://{self.host}/v2/{self.repo}/tags/list"
+        for _ in range(pages):
+            _, headers, body = http(url, self._headers())
+            out += [t for t in json.loads(body).get("tags") or [] if isinstance(t, str)]
+            link = next((v for k, v in headers.items() if k.lower() == "link"), "")
+            more = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', link)
+            if not more:
+                return out
+            url = urllib.parse.urljoin(url, more.group(1))
+            if not url.startswith(f"https://{self.host}/v2/"):
+                raise RuntimeError(f"the tag list of {self.repo} continues outside {self.host}")
+        # Choosing the newest from part of the list would be a wrong answer, not a slow one.
+        raise RuntimeError(f"the tag list of {self.repo} has more than {pages} pages")
 
     def _headers(self):
         if self._token is None:
@@ -499,14 +531,20 @@ class Sync:
 
     # ---- image resolution -----------------------------------------------
     def resolve_auto(self):
-        """The newest release tag of Drive, and the Tenderdash that release ships with."""
+        """The newest release tag of Drive, and the Tenderdash that release ships with.
+
+        Newest by version, not by date: the tag that was pushed last may be an old one
+        pushed again, and that must not become what every night runs. The registry's own
+        list has every tag in one answer of a few kB.
+        """
         a = self.cfg["auto"]
-        tags = http_json(f"https://hub.docker.com/v2/repositories/{a['image']}/tags?page_size=100&ordering=last_updated")
-        tag = next((t["name"] for t in tags["results"] if re.match(a["tag_pattern"], t["name"])), None)
-        if not tag:
+        registry = Registry(a["image"])
+        tags = [t for t in registry.tags() if re.match(a["tag_pattern"], t) and version_key(t)]
+        if not tags:
             raise RuntimeError(f"no tag of {a['image']} matches {a['tag_pattern']}")
+        tag = max(tags, key=version_key)
         out = {"ref": f"{a['image']}:{tag}", "source": "release", "tag": tag, "notes": [],
-               "compressedBytes": Registry(a["image"]).compressed_size(tag), "tenderdash": None}
+               "compressedBytes": registry.compressed_size(tag), "tenderdash": None}
         try:
             js = http(a["source"].format(tag=tag))[2].decode("utf-8", "replace")
             m = re.search(r"image:\s*'(dashpay/tenderdash:[A-Za-z0-9._-]+)'", js)
@@ -519,11 +557,15 @@ class Sync:
         return out
 
     def pull(self, image):
-        """Pulls unless present. Returns (image id, labels, True if it was downloaded).
+        """Pulls unless present. Returns (image id, labels, True if it was downloaded, digests).
 
         What was downloaded is written down here, at once, so that it is removed again when
         nothing uses it, whatever becomes of the request: a caller that noted it only after
         its last pull left the first image behind when the second pull failed.
+
+        The digests are the registry digests Docker knows the image by after the pull
+        (RepoDigests, "dashpay/drive@sha256:…"). A tag can be pushed again; these say what
+        the tag was when this run pulled it, and can be pulled again by that name.
         """
         def look():
             r = sh(["docker", "image", "inspect", image], check=False)
@@ -542,7 +584,8 @@ class Sync:
                 write_json(self.state_file, self.state)  # a daemon that dies now still knows of it
             except OSError as e:
                 log("state not written after a pull; it is written with the next status:", e)
-        return after["Id"], after["Config"].get("Labels") or {}, downloaded
+        digests = sorted(d for d in after.get("RepoDigests") or [] if isinstance(d, str))
+        return after["Id"], after["Config"].get("Labels") or {}, downloaded, digests
 
     def cleanup_images(self):
         try:
@@ -737,8 +780,9 @@ class Sync:
         elif result == "passed":
             self.state["phase"] = "following"
             self.state["last_passed"] = {k: run.get(k) for k in
-                                         ("id", "image", "tenderdashImage", "tenderdashImageId", "finishedAt",
-                                          "durationSeconds", "height", "bytes")}
+                                         ("id", "image", "tenderdashImage", "tenderdashImageId",
+                                          "tenderdashImageRepoDigests", "finishedAt", "durationSeconds", "height",
+                                          "bytes")}
             self.state["following"] = {"since": run["finishedAt"], "bytes": {}}
             self.state["following_healthy"] = True
         self.record(run)
@@ -795,25 +839,25 @@ class Sync:
         try:
             img = ({"ref": req["image"], "source": "request", "notes": []}
                    if req["image"] != "auto" else self.resolve_auto())
-            image_id, labels, downloaded = self.pull(img["ref"])
+            image_id, labels, downloaded, digests = self.pull(img["ref"])
             tenderdash = req.get("tenderdash_image") or img.get("tenderdash")
             if req["image"] == "auto" and not tenderdash:
                 # Without it the run would test this Drive with whatever Tenderdash is installed.
                 raise RuntimeError("the Tenderdash image this release ships with could not be determined ("
                                    + "; ".join(img.get("notes") or ["no reason recorded"])
                                    + "); try again or pass tenderdash_image")
-            td_id = None
+            td_id = td_digests = None
             if tenderdash:
-                td_id = self.pull(tenderdash)[0]
+                td_id, _, _, td_digests = self.pull(tenderdash)
         except Exception as e:
             # Whatever was pulled before this is on the list already, and reject() removes it.
             return self.reject(run, "failed", f"image: {str(e)[:300]}")
-        run["image"] = {"ref": img["ref"], "id": image_id, "source": img["source"],
+        run["image"] = {"ref": img["ref"], "id": image_id, "repoDigests": digests, "source": img["source"],
                         "revision": labels.get("org.opencontainers.image.revision"),
                         "version": labels.get("org.opencontainers.image.version") or img.get("tag"),
                         "notes": img.get("notes") or []}
         run["bytes"]["image"] = (img.get("compressedBytes") or 0) if downloaded else 0
-        run["tenderdashImageId"] = td_id
+        run["tenderdashImageId"], run["tenderdashImageRepoDigests"] = td_id, td_digests
         last = self.state.get("last_passed") or {}
         # Skip only when the same pair is what runs right now: the Drive that passed, and the
         # Tenderdash of the container that is following (older passes did not record its id).

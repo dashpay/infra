@@ -52,6 +52,17 @@ prereleases included (`5.1.0-dev.2`, `5.1.0-rc.1`, `5.1.0`), with the
 Tenderdash image dashmate ships for that same tag. If that image already
 passed and the node is still following, the night is skipped.
 
+Newest means the highest version, not the tag that was pushed last, so a tag
+that is pushed again does not become what every night runs. On 2026-12-26
+that is `5.2.0-dev.1`, although `5.1.3` was pushed after it. A patch release
+of an older line is therefore not what the nightly runs, and the release
+watcher only announces stable releases: ask for such a replay by hand.
+
+Every run notes what it pulled: the image id, and under `image.repoDigests`
+and `tenderdashImageRepoDigests` the registry digests Docker knows the images
+by (`dashpay/drive@sha256:…`). A tag that is pushed again later does not
+change what a result says was replayed.
+
 The per-commit images that Platform CI builds are **not** usable: they are
 dev-profile builds that write SDK test data into the genesis state
 (`SDK_TEST_DATA=true`), so their state never matches a real network. A true
@@ -346,8 +357,15 @@ in `/etc/platform-sync/config.json` (same shape) and restart the daemon.
 The configuration templates come from the dashmate tarball, and the daemons
 only take the Tenderdash *image* from the release being tested. When a
 release changes the templates, install its tarball: rerun `install.sh` with
-`DASHMATE_URL` set. It keeps the dashmate home, re-renders both configurations
+`DASHMATE_URL` and `DASHMATE_SHA256` set. The sum is the `sha256:` GitHub
+shows beside the asset on the release page; the installer unpacks nothing
+that does not have it, and refuses a URL other than its own pinned one
+without a sum. It keeps the dashmate home, re-renders both configurations
 and rewrites `state/<network>.env`. Nothing restarts until the next run.
+
+Run without `DASHMATE_URL`, `install.sh` installs the tarball it pins. On a
+host that was moved to another one, look at `/srv/platform-sync/dl/url` first
+and pass that URL, or the installer puts its own back.
 
 ## Who may ask for a replay
 

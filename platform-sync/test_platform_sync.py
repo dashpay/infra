@@ -35,6 +35,7 @@ class Host:
     def __init__(self):
         self.registry = {}    # reference -> image id: what a pull can get
         self.images = {}      # reference -> image id: what is on the host
+        self.digests = {}     # image id -> the registry digests Docker knows it by
         self.containers = {}  # container id -> image id
         self.calls = []
 
@@ -50,7 +51,8 @@ class Host:
             image_id = self.images.get(cmd[3]) or (cmd[3] if cmd[3] in self.images.values() else None)
             if not image_id:
                 return 1, "", f"Error: No such image: {cmd[3]}"
-            return 0, json.dumps([{"Id": image_id, "Config": {"Labels": {}}}]), ""
+            return 0, json.dumps([{"Id": image_id, "Config": {"Labels": {}},
+                                   "RepoDigests": self.digests.get(image_id, [])}]), ""
         if cmd[:2] == ["docker", "pull"]:
             if cmd[-1] not in self.registry:
                 return 1, "", f"Error response from daemon: manifest for {cmd[-1]} not found"
@@ -201,6 +203,68 @@ class Helpers(unittest.TestCase):
                          ("registry-1.docker.io", "dashpay/drive"))
         r = ps.Registry("ghcr.io/dashpay/platform/ci/drive")
         self.assertEqual((r.host, r.repo), ("ghcr.io", "dashpay/platform/ci/drive"))
+
+
+class Auto(unittest.TestCase):
+    """What "auto" comes to: the registry's answers are replaced, nothing is asked."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.s = make_sync(self.dir.name)
+        self.pages, self.asked = {}, []
+        self._http, ps.http = ps.http, self.http
+
+    def tearDown(self):
+        ps.http = self._http
+        self.dir.cleanup()
+
+    def http(self, url, headers=None, timeout=15, method="GET"):
+        self.asked.append(url)
+        if "/token?" in url:
+            return 200, {}, b'{"token": "t"}'
+        if "/tags/list" in url:
+            tags, link = self.pages[url]
+            return 200, ({"Link": link} if link else {}), json.dumps({"name": "dashpay/drive", "tags": tags}).encode()
+        if "/manifests/" in url:
+            return 200, {}, b'{"layers": [{"size": 100}], "config": {"size": 5}}'
+        return 200, {}, b"image: 'dashpay/tenderdash:2.0.0-dev.3',"
+
+    def tags(self, *tags):
+        self.pages = {"https://registry-1.docker.io/v2/dashpay/drive/tags/list": (list(tags), None)}
+
+    def test_the_newest_is_the_highest_version_not_the_tag_pushed_last(self):
+        # As on 2026-12-26: 5.1.3 was pushed after 5.2.0-dev.1. Nothing in the list says so, and it does not matter.
+        self.tags("5.1.2", "5.2.0-dev.1", "5.1.3", "5-dev", "5.2-dev", "latest", "5.2.0-dev.1-debug",
+                  "sha-" + SHA, "5.3.0-dev.1\n", "v5.4.0", 7)
+        out = self.s.resolve_auto()
+        self.assertEqual((out["ref"], out["tag"], out["tenderdash"], out["compressedBytes"]),
+                         ("dashpay/drive:5.2.0-dev.1", "5.2.0-dev.1", "dashpay/tenderdash:2.0.0-dev.3", 105))
+        self.assertFalse(any("hub.docker.com" in url for url in self.asked))
+        for tags, newest in ((("5.1.0-dev.9", "5.1.0-dev.10", "5.1.0-dev.2"), "5.1.0-dev.10"),
+                             (("5.1.0-rc.1", "5.1.0-dev.12"), "5.1.0-rc.1"),
+                             (("5.1.0", "5.1.0-rc.2", "5.0.9"), "5.1.0"),
+                             (("5.9.0", "5.10.0-dev.1"), "5.10.0-dev.1")):
+            self.tags(*tags)
+            self.assertEqual(self.s.resolve_auto()["tag"], newest)
+
+    def test_no_release_among_the_tags_is_an_error(self):
+        self.tags("latest", "5-dev")
+        with self.assertRaises(RuntimeError):
+            self.s.resolve_auto()
+
+    def test_a_tag_list_in_pages_is_read_to_its_end_and_only_from_its_registry(self):
+        first = "https://registry-1.docker.io/v2/dashpay/drive/tags/list"
+        second = first + "?last=5.1.0&n=2"
+        self.pages = {first: (["5.0.0", "5.1.0"], '</v2/dashpay/drive/tags/list?last=5.1.0&n=2>; rel="next"'),
+                      second: (["5.2.0"], None)}
+        self.assertEqual(ps.Registry("dashpay/drive").tags(), ["5.0.0", "5.1.0", "5.2.0"])
+        self.assertEqual(self.s.resolve_auto()["tag"], "5.2.0")
+        self.pages[first] = (["5.0.0"], '<https://elsewhere.example/v2/dashpay/drive/tags/list>; rel="next"')
+        with self.assertRaises(RuntimeError):
+            ps.Registry("dashpay/drive").tags()
+        self.pages[first] = (["5.0.0"], '</v2/dashpay/drive/tags/list>; rel="next"')   # a list that never ends
+        with self.assertRaises(RuntimeError):
+            ps.Registry("dashpay/drive").tags(pages=3)
 
 
 @unittest.skipUnless(POSIX, "POSIX only")
@@ -379,6 +443,7 @@ class OnHost(unittest.TestCase):
         self.s.disk = lambda: {"freeGiB": 100}
         self.s.inspect = lambda service: {"status": "running", "image_id": None} if service == "core" else None
         self.s.core_ready = lambda: (True, 1)
+        self.s.counters = lambda: {}   # no Tenderdash to ask for its metrics
 
     def tearDown(self):
         ps.sh, ps.os.path.ismount = self._sh, self._ismount
@@ -394,12 +459,25 @@ class Images(OnHost):
     """What a request leaves behind in Docker."""
 
     def test_an_image_is_written_down_as_soon_as_it_is_pulled(self):
-        image_id, _, downloaded = self.s.pull("dashpay/drive:1")
+        image_id, _, downloaded, _ = self.s.pull("dashpay/drive:1")
         self.assertTrue(downloaded)
         self.assertEqual(self.s.state["pulled"], [image_id])
         self.assertEqual(ps.read_json(self.s.state_file)["pulled"], [image_id])   # on disk too, before anything else
-        self.assertEqual(self.s.pull("dashpay/drive:1"), (image_id, {}, False))
+        self.assertEqual(self.s.pull("dashpay/drive:1"), (image_id, {}, False, []))
         self.assertEqual(self.s.state["pulled"], [image_id])
+
+    def test_a_run_records_the_digests_it_pulled(self):
+        drive, td = "dashpay/drive@sha256:" + "1" * 64, "dashpay/tenderdash@sha256:" + "2" * 64
+        self.host.digests = {self.host.registry["dashpay/drive:1"]: [drive],
+                             self.host.registry["dashpay/tenderdash:1"]: [td]}
+        self.assertIsNone(self.ask("r7"))                 # no result yet: the replay has started
+        run = self.s.state["run"]
+        self.assertEqual((self.s.state["phase"], run["image"]["ref"], run["image"]["repoDigests"]),
+                         ("syncing", "dashpay/drive:1", [drive]))
+        self.assertEqual(run["tenderdashImageRepoDigests"], [td])
+        self.s.finish("passed")
+        self.assertEqual(self.s.state["last_passed"]["image"]["repoDigests"], [drive])
+        self.assertEqual(self.s.state["last_passed"]["tenderdashImageRepoDigests"], [td])
 
     def test_a_failed_second_pull_leaves_no_image_behind(self):
         res = self.ask("r1", tenderdash="dashpay/tenderdash:absent")
