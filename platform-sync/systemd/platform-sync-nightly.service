@@ -1,0 +1,22 @@
+[Unit]
+Description=Dash Platform sync: ask for the nightly replay on both networks
+Documentation=https://github.com/dashpay/infra/tree/master/platform-sync
+RequiresMountsFor=/srv/platform-sync
+ConditionPathIsMountPoint=/srv/platform-sync
+
+[Service]
+Type=oneshot
+User=root
+# Started by the timer. It files the request root's command line files, once
+# for each network: "auto", not forced. The daemons do the rest, and skip a
+# night on which the newest release has already passed and the node still
+# follows the tip.
+ExecStart=/usr/bin/python3 -u /opt/platform-sync/platform_sync.py request --network testnet --nightly
+ExecStart=/usr/bin/python3 -u /opt/platform-sync/platform_sync.py request --network mainnet --nightly
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+# It writes two request files, nothing else. It has no Docker access of its own.
+ProtectSystem=strict
+ReadWritePaths=/srv/platform-sync/spool/requests

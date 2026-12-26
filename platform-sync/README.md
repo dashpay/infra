@@ -11,19 +11,21 @@ It runs on one machine we already own (`ubuntu-server-2`), not on AWS
 ## How it fits together
 
 ```
-GitHub Actions (.github/workflows/platform-sync.yml, nightly or by hand)
-        │ job runs on the runner container below
-        ▼
-platform-sync-runner ── writes ──▶ /srv/platform-sync/spool/requests/<id>.json
-   (no Docker socket,  ◀─ reads ── /srv/platform-sync/spool/status/…
-    no secrets)
-                                        ▲ │
-                 platform-sync@testnet ─┘ │  one daemon per network (platform_sync.py)
-                 platform-sync@mainnet ───┘
+release watcher  (release_watch.py: a new dev or rc release) ──┐
+nightly timer    (platform-sync-nightly.timer, 00:30 UTC) ─────┼─ write ─▶ /srv/platform-sync/spool/requests/<id>.json
+root's command line  (platform_sync.py request) ───────────────┘           (root only)
+                                        │
+                 platform-sync@testnet ─┤  one daemon per network (platform_sync.py)
+                 platform-sync@mainnet ─┘  ── writes ──▶ /srv/platform-sync/spool/status/…
                                         │ docker compose
                                         ▼
         per network: core (kept) + drive_abci + drive_tenderdash (wiped each run)
 ```
+
+- **A replay is asked for with a request file**, and three things on the host
+  write one, all of them as root: the release watcher, the nightly timer and
+  root's command line. Nothing outside the host can ask. There is no GitHub
+  workflow and no runner (see "Who may ask for a replay").
 
 - **Core is long-lived.** Each network has its own Core container that stays
   synced. A run never touches it.
@@ -37,9 +39,15 @@ platform-sync-runner ── writes ──▶ /srv/platform-sync/spool/requests/<
   fixed-size disk filesystem, Platform state to memory), removes the
   published ports and caps logs, CPU and memory.
 
-## What "auto" runs
+## The nightly, and what "auto" runs
 
-The newest published tag of `dashpay/drive` that looks like a release,
+`platform-sync-nightly.timer` starts `platform-sync-nightly.service` at 00:30
+UTC. The service files one request for each network, the one
+`platform_sync.py request --network <network> --nightly` files: image `auto`,
+not forced (`nightly-<time>-<network>`). A night on which the host is down at
+00:30 is missed.
+
+`auto` is the newest published tag of `dashpay/drive` that looks like a release,
 prereleases included (`5.1.0-dev.2`, `5.1.0-rc.1`, `5.1.0`), with the
 Tenderdash image dashmate ships for that same tag. If that image already
 passed and the node is still following, the night is skipped.
@@ -154,7 +162,7 @@ does not answer for 45 minutes while the image is already on Docker Hub, the
 replay starts anyway and the message says that CI could not be read.
 
 It runs as root but only writes its state (`state/release-watch.json`) and
-request files, which pass the same checks as the runner's. The release title
+request files, which pass the same checks as anybody's. The release title
 and notes are never read. Slack goes through an MCP server with a
 `post_message` tool; set it in `/etc/platform-sync/config.json`, and until
 then the watcher only logs:
@@ -186,7 +194,7 @@ On failure Drive and Tenderdash are stopped and **their data is left in
 place** until the next run starts or the host reboots; the last 3,000 log
 lines of each are saved under `runs/<network>/<id>/`.
 
-The `reason` of a result is published (status file, job summary, status
+The `reason` of a result is published (status file, Slack, status
 console), so it never carries a container's log lines or `docker compose`
 output. The log line or error behind it is in
 `runs/<network>/<id>/detail.txt` and in the daemon's journal, both readable
@@ -210,7 +218,6 @@ mounted.
 | mainnet Core, full with txindex | disk | about 50 GB | about 0.5 GB a month |
 | testnet Core | disk | about 5 GB | slowly |
 | dashmate, logs of failed runs | disk | about 1 GB | bounded |
-| the runner's own files | disk, a separate 3 GiB image | about 0.7 GB | bounded |
 | testnet Platform state (Tenderdash + Drive) | memory, 16 GiB at most | about 5 GB | with the chain; rewritten each run |
 | mainnet Platform state | memory, 8 GiB at most | about 2.5 GB | with the chain; rewritten each run |
 
@@ -291,8 +298,13 @@ journalctl -u platform-sync@testnet -f
 sudo /srv/platform-sync/bin/pscompose testnet ps          # docker compose for one stack
 sudo /srv/platform-sync/bin/pscompose testnet logs --tail 100 drive_tenderdash
 
-# run one from the host instead of from GitHub
+# ask for a replay by hand
 sudo python3 /opt/platform-sync/platform_sync.py request --network testnet --image dashpay/drive:5.1.0-dev.2 --force
+
+# the nightly: when it runs next, ask now instead of at 00:30, switch it off
+systemctl list-timers platform-sync-nightly.timer
+sudo systemctl start platform-sync-nightly.service
+sudo systemctl disable --now platform-sync-nightly.timer
 
 # keep the next run from wiping a failed node while somebody looks at it
 sudo python3 /opt/platform-sync/platform_sync.py hold --network testnet "Ivan is reading the stores"
@@ -305,8 +317,7 @@ journalctl -u platform-sync-release-watch -n 50
 sudo systemctl disable --now platform-sync-release-watch.timer   # switch it off
 ```
 
-From GitHub: *Actions → Platform sync → Run workflow*, with a network and an
-image. Accepted images are `dashpay/drive:<tag>`, `dashpay/drive@sha256:…`
+Accepted images are `dashpay/drive:<tag>`, `dashpay/drive@sha256:…`
 and anything under `ghcr.io/dashpay/`; everything else is refused.
 
 Settings are the `DEFAULTS` at the top of `platform_sync.py`; put overrides
@@ -320,35 +331,81 @@ release changes the templates, install its tarball: rerun `install.sh` with
 `DASHMATE_URL` set. It keeps the dashmate home, re-renders both configurations
 and rewrites `state/<network>.env`. Nothing restarts until the next run.
 
-## The runner and what it may do
+## Who may ask for a replay
 
-`dashpay/infra` is a public repository, so the runner is built to be harmless
-if a workflow it runs is hostile: no Docker socket, all capabilities dropped,
-1 CPU and 2 GiB, no secrets, and the job token has no permissions. Its whole
-reach into the host is a directory it can write request files into and a
-read-only view of the status files. `platform_sync.py` reads a request with
-`O_NOFOLLOW`, refuses anything that is not a small regular JSON file, and
-checks the network and the image reference against a fixed pattern before
-Docker sees them (`test_platform_sync.py`). The worst a bad request can do is
-start a replay of an image published by `dashpay`.
+Root on the host, and nobody else. A request is a file `<id>.json` in
+`/srv/platform-sync/spool/requests`, and three things write one:
 
-What the runner can write on the host has storage of its own, so a job that
-fills it takes nothing from Core, the daemons' state or the results:
-
-| Path on the host | In the runner | Storage |
+| Who | When | Request id |
 |---|---|---|
-| `/srv/platform-sync/spool/requests` | `/spool/requests` | tmpfs, 1 MiB and 64 files. Emptied by a reboot; a request waiting at that moment is lost |
-| `/srv/platform-sync/runner` | `/runner`, `/work` | its own 3 GiB filesystem (`/srv/platform-sync-runner.img`) |
+| The release watcher (`release_watch.py`) | a new dev or rc release of Platform, any release of Tenderdash | `release-<version>-<network>`, `tenderdash-<version>-<network>` |
+| The nightly timer (`platform-sync-nightly.timer`) | 00:30 UTC | `nightly-<time>-<network>` |
+| Root's command line (`platform_sync.py request`) | when somebody asks | `manual-<time>-<network>` |
 
-Not bounded: the container's own writable layer (`/tmp`, the home
-directory), which Docker keeps on the host's root filesystem like that of
-every other runner container on this host.
+The spool is root's alone (owner root, mode 0700). It is a tmpfs of 1 MiB and
+64 files, so it cannot fill a disk; a reboot empties it, and a request waiting
+at that moment is lost.
 
-Root writes into the request spool too (`platform_sync.py request`). It
-creates its temporary file exclusively under a random name and never
-follows a link there.
+Root is not taken at its word either. `platform_sync.py` reads a request with
+`O_NOFOLLOW`, takes only a small regular JSON file written by the user it runs
+as, and checks the network and the image reference against a fixed pattern
+before Docker sees them (`test_platform_sync.py`). The worst a request can do
+is start a replay of an image published by `dashpay`. Whoever writes a request
+creates the temporary file exclusively under a random name and never follows a
+link there.
 
-Cancelling the GitHub job stops the waiting, not the replay.
+Until 2026-12-26 a GitHub Actions runner in a container on this host could
+write requests too, for a scheduled workflow in this repository. It was
+registered on a public repository, where a workflow in anybody's pull request
+can name a self-hosted runner, and all it did for the sync was start it at
+00:30. The timer does that without the door. The workflow never ran.
+
+### Moving a host that still has the runner
+
+A host built before 2026-12-26 has the container `platform-sync-runner`, its
+compose project in `/opt/platform-sync-runner`, its registration under
+`/srv/platform-sync/runner` (a 3 GiB filesystem of its own) and a request
+spool owned by the runner's uid 1001. Take the runner away first, then install
+this directory's code:
+
+```sh
+# 1. stop and remove the container, then its compose project
+sudo docker compose -f /opt/platform-sync-runner/compose.yaml down   # or: sudo docker rm -f platform-sync-runner
+sudo rm -rf /opt/platform-sync-runner
+
+# 2. its registration and work directories, and the filesystem they are on
+sudo rm -rf /srv/platform-sync/runner/registration /srv/platform-sync/runner/work
+sudo umount /srv/platform-sync/runner
+sudo sed -i '\|^/srv/platform-sync-runner.img |d' /etc/fstab
+sudo systemctl daemon-reload
+sudo rm /srv/platform-sync-runner.img
+sudo rmdir /srv/platform-sync/runner
+
+# 3. the client the workflow was to run in it
+sudo rm -f /opt/platform-sync/request.py
+
+# 4. the spool back to root. install.sh does both of these.
+sudo chown root:root /srv/platform-sync/spool/requests
+sudo chmod 700 /srv/platform-sync/spool/requests
+#    and in /etc/fstab, on the line of /srv/platform-sync/spool/requests:
+#    uid=1001,gid=0,mode=0730  becomes  uid=0,gid=0,mode=0700
+```
+
+5. In the repository's settings (*Settings → Actions → Runners*), remove the
+   runner `<hostname>-platform-sync` (label `platform-sync`). Stopping the
+   container only leaves it listed as offline; removing it there is what ends
+   its registration.
+6. Install the code (`install.sh`, or copy the Python files and units by
+   hand), then `sudo systemctl enable --now platform-sync-nightly.timer` and
+   `sudo systemctl restart platform-sync-firewall platform-sync@testnet platform-sync@mainnet`:
+   units that were running keep the code they started with. Restarting a
+   daemon does not stop a replay; it fails a request that was claimed but not
+   yet started.
+
+A daemon of this code drops a request file that root did not write, so a
+runner that is still there can no longer ask for anything once the daemons
+are restarted. While it owns the spool it can still delete the requests root
+files there, so re-own the spool all the same.
 
 ## Limits worth knowing
 
@@ -357,23 +414,18 @@ Cancelling the GitHub job stops the waiting, not the replay.
   the observer is reset, its Tenderdash node id changes and
   `platform.drive.tenderdash.p2p.persistentPeers` must be set again.
 - Testnet has no independent AppHash comparison at the tip; mainnet has.
-- The runner software is pinned in the runner image and does not update
-  itself. GitHub stops serving runners that are too old.
-- GitHub disables scheduled workflows in a repository with no activity for
-  60 days.
 
 ## Files
 
 | File | What |
 |---|---|
 | `platform_sync.py` | The daemon and its command line |
-| `request.py` | The client the workflow runs inside the runner |
 | `release_watch.py` | Asks for a replay of every new dev and rc release, and reports it |
 | `systemd/platform-sync-release-watch.{service,path,timer}` | Runs it on a wake from GitHub's release webhook, and every two minutes |
+| `systemd/platform-sync-nightly.{service,timer}` | Asks for a replay of the newest release on both networks at 00:30 UTC |
 | `compose.override.yml` | Data location, ports, log and resource caps |
 | `pscompose` | `docker compose` for one stack, for people |
 | `systemd/platform-sync@.service` | One daemon per network |
 | `systemd/platform-sync-firewall.service` | Keeps the mainnet stack off the internet |
-| `runner/` | The runner container and its registration |
 | `install.sh` | Builds the host side from nothing |
 | `test_platform_sync.py`, `test_release_watch.py` | `python3 -m unittest platform-sync/test_platform_sync.py platform-sync/test_release_watch.py` |

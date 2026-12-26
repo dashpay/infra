@@ -1,4 +1,7 @@
 """python3 -m unittest platform-sync/test_platform_sync.py"""
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -8,14 +11,27 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform_sync as ps  # noqa: E402
 
 SHA = "a" * 40
+# The daemon is for Linux: it opens files with O_NOFOLLOW and reads owners.
+POSIX = hasattr(os, "O_NOFOLLOW") and hasattr(os, "fchmod") and hasattr(os, "geteuid")
+
+
+def make_sync(root, network="testnet", subnet="172.30.24.0/24"):
+    """A daemon over an empty tree laid out as install.sh lays it out. Nothing is started."""
+    for d in ("state", "spool/requests", "spool/status/results", f"ram/{network}"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    with open(os.path.join(root, "state", f"{network}.env"), "w") as f:
+        f.write(f"COMPOSE_PROJECT_NAME=ps_{network}\nDOCKER_NETWORK_SUBNET={subnet}\nCOMPOSE_FILE=x.yml\n")
+    with open(os.path.join(root, "state", f"{network}.sync.env"), "w") as f:
+        f.write("SYNC_TD_RPC_HOSTPORT=36657\n")
+    return ps.Sync(ps.merge(ps.DEFAULTS, {"root": root, "report": {"url": None}}), network)
 
 
 class ValidateRequest(unittest.TestCase):
     def ok(self, **kw):
-        return ps.validate_request({"id": "gh-1-1-testnet", "network": "testnet", **kw}, "testnet")
+        return ps.validate_request({"id": "manual-1-testnet", "network": "testnet", **kw}, "testnet")
 
     def test_defaults_to_auto(self):
-        self.assertEqual(self.ok(), {"id": "gh-1-1-testnet", "network": "testnet", "force": False,
+        self.assertEqual(self.ok(), {"id": "manual-1-testnet", "network": "testnet", "force": False,
                                      "image": "auto", "tenderdash_image": None})
 
     def test_allowed_images(self):
@@ -115,6 +131,56 @@ class Helpers(unittest.TestCase):
                          ("registry-1.docker.io", "dashpay/drive"))
         r = ps.Registry("ghcr.io/dashpay/platform/ci/drive")
         self.assertEqual((r.host, r.repo), ("ghcr.io", "dashpay/platform/ci/drive"))
+
+
+@unittest.skipUnless(POSIX, "POSIX only")
+class Spool(unittest.TestCase):
+    """The request spool as the daemon reads it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = self.dir.name
+        self.s = make_sync(self.root)
+        self.spool = os.path.join(self.root, "spool", "requests")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def put(self, name, content):
+        path = os.path.join(self.spool, name)
+        with open(path, "w") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+        return path
+
+    def test_the_nightly_files_what_the_command_line_files(self):
+        config = os.path.join(self.root, "config.json")
+        with open(config, "w") as f:
+            json.dump({"root": self.root}, f)
+        ids = []
+        for extra in ([], ["--nightly"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ps.main(["--config", config, "request", "--network", "testnet", *extra])
+            ids.append(out.getvalue().strip())
+        self.assertRegex(ids[0], r"^manual-\d{8}T\d{6}Z-testnet$")
+        self.assertRegex(ids[1], r"^nightly-\d{8}T\d{6}Z-testnet$")
+        by_hand, nightly = (ps.read_json(os.path.join(self.spool, f"{rid}.json")) for rid in ids)
+        self.assertEqual(nightly, {"id": ids[1], "network": "testnet", "force": False, "image": "auto",
+                                   "tenderdash_image": None})
+        self.assertEqual({**by_hand, "id": None}, {**nightly, "id": None})
+        req = self.s.next_request()   # and the daemon takes it
+        self.assertEqual((req["id"], req["image"]), (ids[0], "auto"))
+
+    def test_a_request_somebody_else_wrote_is_dropped(self):
+        path = self.put("x.json", {"id": "x", "network": "testnet"})
+        mine, ps.os.geteuid = ps.os.geteuid, lambda: os.stat(path).st_uid + 1
+        try:
+            self.assertIsNone(self.s.next_request())
+        finally:
+            ps.os.geteuid = mine
+        self.assertEqual(os.listdir(self.spool), [])
+        self.put("x.json", {"id": "x", "network": "testnet"})
+        self.assertEqual(self.s.next_request()["id"], "x")
 
 
 if __name__ == "__main__":

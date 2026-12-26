@@ -14,8 +14,9 @@ It follows the releases of dashpay/tenderdash too, stable ones included. A new
 Tenderdash is replayed, once its image is on Docker Hub, with the Drive of the
 last replay that passed on each network, so that whatever fails is Tenderdash's.
 
-It only writes request files and reads result files: the same door the GitHub
-runner uses. What a request may contain is decided by platform_sync.py.
+It only writes request files and reads result files: the same door root's
+command line and the nightly timer use. What a request may contain is decided
+by platform_sync.py.
 
 The host has no public address, so a GitHub webhook cannot reach it directly.
 The repository's webhook goes to the status console, which is public, and a

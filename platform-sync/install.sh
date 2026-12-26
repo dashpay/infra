@@ -34,30 +34,28 @@ if ! mountpoint -q "$S"; then
   systemctl daemon-reload
   mount "$S"
 fi
-mkdir -p "$S"/{dashmate,home,data,state,runs,bin,dl,runner} "$S"/spool/{requests,status/results} "$S"/ram/{testnet,mainnet}
-# What the runner may write gets storage of its own, so that a job which fills it cannot
-# take space from Core, the daemons' state or the results: a small disk filesystem for
-# the runner's own directories, and 1 MiB of memory for the request spool (below).
-if ! mountpoint -q "$S/runner"; then
-  if [ ! -e "$S-runner.img" ]; then
-    fallocate -l "${RUNNER_SIZE:-3G}" "$S-runner.img"
-    chmod 600 "$S-runner.img"
-    mkfs.ext4 -q -m 0 -L ps-runner "$S-runner.img"
-  fi
-  grep -q "^$S-runner.img " /etc/fstab || echo "$S-runner.img $S/runner ext4 loop,nofail,noatime,nodev,nosuid,$BEFORE_DOCKER 0 2" >> /etc/fstab
-  systemctl daemon-reload
-  mount "$S/runner"
-fi
+mkdir -p "$S"/{dashmate,home,data,state,runs,bin,dl} "$S"/spool/{requests,status/results} "$S"/ram/{testnet,mainnet}
 # Drive and Tenderdash state in memory, with a fixed size per network (see README, "Disk and memory").
 for line in "tmpfs $S/ram/testnet tmpfs size=${TESTNET_STATE:-16g},mode=0700,noatime,nofail,$BEFORE_DOCKER 0 0" \
-            "tmpfs $S/ram/mainnet tmpfs size=${MAINNET_STATE:-8g},mode=0700,noatime,nofail,$BEFORE_DOCKER 0 0" \
-            "tmpfs $S/spool/requests tmpfs size=1m,nr_inodes=64,uid=1001,gid=0,mode=0730,noatime,nodev,nosuid,noexec,nofail,$BEFORE_DOCKER 0 0"; do
+            "tmpfs $S/ram/mainnet tmpfs size=${MAINNET_STATE:-8g},mode=0700,noatime,nofail,$BEFORE_DOCKER 0 0"; do
   grep -q "^tmpfs $(echo "$line" | cut -d' ' -f2) " /etc/fstab || echo "$line" >> /etc/fstab
 done
+# The request spool: 1 MiB of memory and 64 files, root's alone. Only root asks for a replay
+# (the release watcher, the nightly timer, the command line). A host built before 2026-12-26
+# has this line with the GitHub runner's uid as owner: there the line is replaced, and the
+# mounted directory is re-owned below, because tmpfs takes no owner or mode on a remount.
+spool="tmpfs $S/spool/requests tmpfs size=1m,nr_inodes=64,uid=0,gid=0,mode=0700,noatime,nodev,nosuid,noexec,nofail,$BEFORE_DOCKER 0 0"
+if ! grep -q "^tmpfs $S/spool/requests " /etc/fstab; then
+  echo "$spool" >> /etc/fstab
+elif ! grep -qxF "$spool" /etc/fstab; then
+  sed -i "s|^tmpfs $S/spool/requests .*|$spool|" /etc/fstab
+fi
 systemctl daemon-reload
 for m in ram/testnet ram/mainnet spool/requests; do mountpoint -q "$S/$m" || mount "$S/$m"; done
+chown root:root "$S/spool/requests"
+chmod 700 "$S/spool/requests"
 chmod 755 "$S" "$S/spool" "$S/spool/status" "$S/spool/status/results"
-chmod 700 "$S"/{home,data,state,runs,runner}
+chmod 700 "$S"/{home,data,state,runs}
 
 # 2. dashmate, as a renderer of configuration. It is never used to start or stop anything.
 if [ ! -x "$S/dashmate/bin/dashmate" ] || [ "$(cat "$S/dl/url" 2>/dev/null)" != "$DASHMATE_URL" ]; then
@@ -106,21 +104,29 @@ for c in testnet mainnet; do "$S/bin/pscompose" $c up -d --no-deps core; done
 
 # 5. The daemons.
 install -d -m 755 /opt/platform-sync /etc/platform-sync
-install -m 644 "$here/platform_sync.py" "$here/request.py" "$here/test_platform_sync.py" \
+install -m 644 "$here/platform_sync.py" "$here/test_platform_sync.py" \
   "$here/release_watch.py" "$here/test_release_watch.py" /opt/platform-sync/
 install -m 644 "$here/systemd/platform-sync@.service" /etc/systemd/system/platform-sync@.service
 # The release watcher: asks for a replay of every new dev and rc release (README, "Releases").
 install -m 644 "$here/systemd/platform-sync-release-watch.service" "$here/systemd/platform-sync-release-watch.timer" \
   "$here/systemd/platform-sync-release-watch.path" /etc/systemd/system/
+# The nightly: asks for a replay of the newest release on both networks at 00:30 UTC.
+install -m 644 "$here/systemd/platform-sync-nightly.service" "$here/systemd/platform-sync-nightly.timer" \
+  /etc/systemd/system/
 # The firewall unit carries the mainnet subnet; change both together.
 install -m 644 "$here/systemd/platform-sync-firewall.service" /etc/systemd/system/platform-sync-firewall.service
 systemctl daemon-reload
 systemctl enable --now platform-sync-firewall.service
 systemctl enable --now platform-sync@testnet.service platform-sync@mainnet.service
 systemctl enable --now platform-sync-release-watch.timer platform-sync-release-watch.path
+systemctl enable --now platform-sync-nightly.timer
 
-# 6. The runner is registered separately, with a token: see runner/register.sh.
-install -d -m 700 /opt/platform-sync-runner
-install -m 644 "$here/runner/compose.yaml" /opt/platform-sync-runner/compose.yaml
-install -m 755 "$here/runner/register.sh" /opt/platform-sync-runner/register.sh
+# 6. On a host that already ran: what this script leaves to a person.
+# Units that were running keep the code they started with, and the GitHub runner of the
+# layout before 2026-12-26 is not removed here.
+if [ -e /opt/platform-sync-runner ] || [ -e "$S/runner" ] || [ -e /opt/platform-sync/request.py ]; then
+  echo "This host still has the GitHub runner of the old layout: see README, \"Moving a host that still has the runner\"." >&2
+fi
+echo "Units that were already running keep their old code until restarted:"
+echo "  systemctl restart platform-sync-firewall platform-sync@testnet platform-sync@mainnet"
 echo "done. Core sync: $S/bin/pscompose <network> exec core dash-cli getblockchaininfo"

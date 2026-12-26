@@ -124,8 +124,8 @@ def read_json(path, default=None):
 
 def write_json(path, obj, mode=0o600):
     """Writes the whole file or nothing. The temporary name cannot be guessed and is
-    created exclusively, so a symlink planted in a directory somebody else may write
-    to (the request spool) is never followed."""
+    created exclusively, so a symlink planted in the directory is never followed.
+    Only root writes where this is used; that is not relied on."""
     tmp = f"{path}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
@@ -562,6 +562,10 @@ class Sync:
                     st = os.fstat(f.fileno())
                     if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
                         raise ValueError("not a small regular file")
+                    # The spool is root's alone. A file somebody else got in there (a host
+                    # still in the layout that had the GitHub runner) is not a request.
+                    if st.st_uid != os.geteuid():
+                        raise ValueError("not written by the user this daemon runs as")
                     raw = json.loads(f.read(4097))
             except (OSError, ValueError) as e:
                 log("dropping unreadable request", repr(name)[:80], e)
@@ -611,7 +615,7 @@ class Sync:
         try:
             self.write_result(run)
         except OSError as e:
-            # The client waits for this file. Keep the result and try again on every tick.
+            # The release watcher waits for this file. Keep the result and try again on every tick.
             log(f"result of {run['id']} not written yet:", e)
             self.state["unpublished"] = (self.state.get("unpublished") or [])[-19:] + [dict(run)]
         try:
@@ -649,7 +653,7 @@ class Sync:
     def finish(self, result, reason=None, detail=None):
         """Ends a replay that was started.
 
-        `reason` is published (status file, GitHub job summary, status console), so it
+        `reason` is published (status file, Slack, status console), so it
         carries no raw log or command output. That goes in `detail`, which stays in the
         journal and in the run's evidence directory, both readable by root only.
         """
@@ -996,6 +1000,7 @@ def main(argv=None):
     r.add_argument("--image", default="auto")
     r.add_argument("--tenderdash-image")
     r.add_argument("--force", action="store_true")
+    r.add_argument("--nightly", action="store_true", help="what the nightly timer passes: the id then says so")
     a = p.parse_args(argv)
     cfg = load_config(a.config)
     s = Sync(cfg, a.network)
@@ -1013,7 +1018,7 @@ def main(argv=None):
         Sync._unlink(s.hold_file)
         print(f"{a.network}: hold cleared")
     elif a.cmd == "request":
-        rid = f"manual-{now().strftime('%Y%m%dT%H%M%SZ')}-{a.network}"
+        rid = f"{'nightly' if a.nightly else 'manual'}-{now().strftime('%Y%m%dT%H%M%SZ')}-{a.network}"
         req = validate_request({"id": rid, "network": a.network, "image": a.image,
                                 "tenderdash_image": a.tenderdash_image, "force": a.force}, a.network)
         write_json(f"{s.requests}/{rid}.json", req, 0o644)
