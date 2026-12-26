@@ -1,0 +1,21 @@
+# Installed as /opt/pe-prod/Caddyfile. SITE_HOSTS and API_HOSTS are lists of
+# names, separated by ", " (in /opt/pe-prod/.env): the site and the API each
+# answer on our name and on the dashhq.org one, with no redirect between
+# them. Caddy gets a certificate for every name from Let's Encrypt, over
+# HTTP, so a name works as soon as its DNS record points here.
+{
+	email infrastructure@dash.org
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+{$SITE_HOSTS} {
+	encode zstd gzip
+	reverse_proxy frontend:3000
+}
+
+{$API_HOSTS} {
+	encode zstd gzip
+	reverse_proxy api:3005
+}
