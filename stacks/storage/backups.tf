@@ -5,6 +5,11 @@
 # copies of the site's files under cowboy/<host>/ in this bucket, with the
 # access key of its own IAM user below.
 #
+# No host can write here at the moment. The two users, `backup-wp2021` and
+# `backup-forum2023`, were deleted on 2026-12-14: each host's backup copied
+# its own access key into the bucket (see the last paragraph). Until a host
+# is put back in `backup_hosts` and given a new key, its cron scripts fail.
+#
 # The bucket also holds the whole history of the old account's
 # dashevo-backups bucket, copied here on 2026-11-20: 1.67 million object
 # versions, about 4.2 TB, from some thirty past and present hosts.
@@ -20,8 +25,10 @@ locals {
   }
 
   # Hosts that write backups. Each gets a user that can touch only its own
-  # prefix, cowboy/<host>/.
-  backup_hosts = toset(["wp2021", "forum2023"])
+  # prefix, cowboy/<host>/. Empty since 2026-12-14; it held "wp2021" and
+  # "forum2023". Before a host goes back in, its backup must stop copying
+  # /root/.aws, or the new key ends up in the bucket like the old one.
+  backup_hosts = toset([])
 }
 
 resource "aws_s3_bucket" "backups" {

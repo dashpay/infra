@@ -30,9 +30,10 @@ resource "aws_s3_bucket" "archive" {
 # belong to this account whoever writes them (private-buckets.tf).
 #
 # It is still in place so the copy can be repeated for dashevo-infra, the
-# one source bucket that still exists. The bucket has no versioning, so
-# this permission can also overwrite what is archived: remove the policy
-# when the old account is closed or the last source bucket is gone.
+# one source bucket that still exists. The permission can also write over
+# what is archived, which is why the bucket is versioned (below): the
+# object written over stays as an older version. Remove the policy when the
+# old account is closed or the last source bucket is gone.
 resource "aws_s3_bucket_policy" "archive" {
   bucket = aws_s3_bucket.archive.id
 
@@ -46,6 +47,17 @@ resource "aws_s3_bucket_policy" "archive" {
       Resource  = [aws_s3_bucket.archive.arn, "${aws_s3_bucket.archive.arn}/*"]
     }]
   })
+}
+
+# Since December 2026. What was archived before has no older versions: from
+# here on, an object that is written over or deleted is kept as one. The
+# old account's user above cannot delete versions.
+resource "aws_s3_bucket_versioning" "archive" {
+  bucket = aws_s3_bucket.archive.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
 }
 
 output "archive" {
