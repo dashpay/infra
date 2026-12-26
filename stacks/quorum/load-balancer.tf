@@ -46,6 +46,11 @@ resource "aws_lb" "main" {
   security_groups    = [aws_security_group.alb.id]
   subnets            = [for s in aws_subnet.public : s.id]
 
+  # Both quorum distributions and the faucet's name point at this load
+  # balancer's own name: the API must refuse to delete it. To delete it on
+  # purpose, set this to false and apply first.
+  enable_deletion_protection = true
+
   tags = merge(local.shared_tags, { Name = "testnet-alb" })
 
   lifecycle {
@@ -62,9 +67,10 @@ resource "aws_lb_listener" "https" {
   protocol          = "HTTPS"
   certificate_arn   = aws_acm_certificate.alb.arn
 
-  # As found: the oldest predefined policy, which still accepts TLS 1.0.
-  # Only CloudFront (TLS 1.2) and the faucet's visitors connect here.
-  ssl_policy = "ELBSecurityPolicy-2016-08"
+  # TLS 1.2 and 1.3 only. Until December 2026 this was the oldest
+  # predefined policy (ELBSecurityPolicy-2016-08), which still accepts TLS
+  # 1.0. Only CloudFront (TLS 1.2) and the faucet's visitors connect here.
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"
 
   # A Host header no rule knows.
   default_action {

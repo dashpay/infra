@@ -77,11 +77,13 @@ resource "aws_instance" "core" {
     conf_extra   = var.core_conf_extra
   })
 
-  # As found: the instance metadata service still answers version 1
-  # requests.
+  # The API must refuse to terminate it, and the metadata service answers
+  # version 2 requests only.
+  disable_api_termination = true
+
   metadata_options {
     http_endpoint               = "enabled"
-    http_tokens                 = "optional"
+    http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
 

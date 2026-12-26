@@ -11,8 +11,11 @@
 # it in) plus an SSH group of its own. The tidy end state is one mainnet
 # quorum server again. Getting there is a cutover, not a Terraform edit.
 
-# SSH from one address: the public address the earlier operations agent's
-# host had on 2026-10-05.
+# The host's SSH group. It has no ingress rule of its own: the one it had,
+# for the address the earlier operations agent's host had on 2026-10-05,
+# named an address nobody here holds any more and is gone since December
+# 2026. Whoever needs SSH for a moment adds a rule for their own address
+# and takes it away again; the ordinary way in is SSM (the role below).
 resource "aws_security_group" "mainnet_quorum_recovery_ssh" {
   region      = local.region
   name        = "mainnet-quorum-recovery-ssh-20261005"
@@ -25,16 +28,6 @@ resource "aws_security_group" "mainnet_quorum_recovery_ssh" {
   }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "mainnet_quorum_recovery_ssh" {
-  region            = local.region
-  security_group_id = aws_security_group.mainnet_quorum_recovery_ssh.id
-  description       = "Owner-authorized Infraclaw SSH source 2026-10-05"
-  cidr_ipv4         = "153.67.85.166/32"
-  ip_protocol       = "tcp"
-  from_port         = 22
-  to_port           = 22
-}
-
 resource "aws_vpc_security_group_egress_rule" "mainnet_quorum_recovery_ssh" {
   region            = local.region
   security_group_id = aws_security_group.mainnet_quorum_recovery_ssh.id
@@ -45,8 +38,7 @@ resource "aws_vpc_security_group_egress_rule" "mainnet_quorum_recovery_ssh" {
 # The host's role allows SSM and nothing else (since 2026-12-04). The image
 # already runs the SSM agent (it is Canonical's Ubuntu 22.04), which had no
 # credentials and said so in the console output. With the role, a command
-# can be run on the host without an SSH rule for anybody's address; the
-# rule above names an address nobody has any more.
+# can be run on the host without an SSH rule for anybody's address.
 resource "aws_iam_role" "mainnet_quorum_recovery" {
   name        = "mainnet-quorum-ssm"
   description = "Mainnet quorum list server: SSM access only"
@@ -68,6 +60,13 @@ resource "aws_iam_role" "mainnet_quorum_recovery" {
 resource "aws_iam_role_policy_attachment" "mainnet_quorum_recovery_ssm" {
   role       = aws_iam_role.mainnet_quorum_recovery.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+# The managed policy above would also let the host read every parameter in
+# Parameter Store (see the module).
+module "mainnet_quorum_recovery_no_parameter_reads" {
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.mainnet_quorum_recovery.name
 }
 
 resource "aws_iam_instance_profile" "mainnet_quorum_recovery" {
@@ -106,11 +105,16 @@ resource "aws_instance" "mainnet_quorum_recovery" {
   # latte's public key for the ubuntu user.
   user_data = file("${path.module}/files/mainnet-quorum-recovery-user-data.yaml")
 
-  # As found: the instance metadata service still answers version 1
-  # requests.
+  # This host serves the mainnet quorum list and holds a role: the API must
+  # refuse to terminate it, and the metadata service answers version 2
+  # requests only (a version 1 request needs no token, so a request the
+  # server could be tricked into making would be enough to read the role's
+  # credentials).
+  disable_api_termination = true
+
   metadata_options {
     http_endpoint               = "enabled"
-    http_tokens                 = "optional"
+    http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
 
