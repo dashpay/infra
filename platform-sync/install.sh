@@ -4,7 +4,9 @@
 #
 # Assembled from the commands used to build ubuntu-server-2 on 2026-11-20.
 # Those commands were run step by step; this script as a whole has not been
-# run on an empty host yet.
+# run on an empty host yet. What was added on 2026-12-26 (the checksum, the
+# root-only request spool, the nightly timer) was tried against scratch files
+# only, not on a host.
 set -euo pipefail
 
 S=/srv/platform-sync
