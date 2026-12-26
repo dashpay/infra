@@ -51,6 +51,60 @@ variable "backup_retention_days" {
   }
 }
 
+variable "decisions" {
+  description = <<-EOT
+    The decisions service (dashpay/pr-status-viewer), run on this host beside
+    the PR Hygiene service. Null leaves it off.
+
+    hostname: its public host name, in the same zone.
+    image_repository: where its image is pulled from, by digest. Must be
+      readable without a login.
+    signin_client_id: the client id of the sign-in GitHub App (not its
+      numeric App id). Null leaves browser sign-in off; the service is then
+      used with device tokens only. The App's client secret is not given
+      here: it is put on the host with `sudo decisions-secret`, before or
+      after, and until it is there the service runs without sign-in.
+    backup_retention_days: days a daily copy of the register is kept.
+    wake_hook_url: the address of this service's wake hook on the status
+      console (https://<console>/api/hooks/<name>), which tells the host
+      when a release's image is published. Null leaves it to the timer.
+    github_repository, github_environment: a job in this environment of this
+      repository may run the deploy document. Null leaves that off, and
+      deploys are run by an operator. Set it only once the environment
+      exists and is restricted (decisions.tf says why).
+  EOT
+  type = object({
+    hostname              = string
+    image_repository      = optional(string, "ghcr.io/dashpay/decisions-service")
+    signin_client_id      = optional(string)
+    backup_retention_days = optional(number, 90)
+    wake_hook_url         = optional(string)
+    github_repository     = optional(string)
+    github_environment    = optional(string, "production")
+  })
+  default = null
+
+  validation {
+    condition     = var.decisions == null ? true : can(regex("^[a-z0-9][a-z0-9./_-]*$", var.decisions.image_repository))
+    error_message = "image_repository is a registry path in lower case with no tag and no digest, such as ghcr.io/dashpay/decisions-service."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.signin_client_id == null ? true : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", var.decisions.signin_client_id))
+    error_message = "signin_client_id is a GitHub App client id."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.wake_hook_url == null ? true : can(regex("^https://[A-Za-z0-9.-]+/api/hooks/[a-z][a-z0-9-]{0,39}$", var.decisions.wake_hook_url))
+    error_message = "wake_hook_url is https://<console>/api/hooks/<name>, with no /wait at the end."
+  }
+
+  validation {
+    condition     = var.decisions == null ? true : var.decisions.backup_retention_days >= 7 && var.decisions.backup_retention_days <= 395
+    error_message = "backup_retention_days: between 7 and 395 days."
+  }
+}
+
 variable "github_oidc_provider_arn" {
   type = string
 }

@@ -1,0 +1,93 @@
+#!/bin/bash
+# pe-db-backup: logical dump of the Platform Explorer database on this host.
+#
+# What:   pg_dump -Fc of database "indexer" from the postgres container of the compose
+#         project "pe" (/opt/pe-prod), written to /var/backups/pe-db/indexer-<UTC time>.dump
+# When:   nightly by pe-db-backup.timer (systemctl list-timers pe-db-backup.timer);
+#         by hand: sudo systemctl start pe-db-backup.service   (log: journalctl -u pe-db-backup)
+# Keeps:  the 14 newest dumps, plus Sunday dumps for 8 weeks. Refuses to run when the
+#         disk has less than 10 GB free, so dumps can never fill the node's disk.
+# Check:  every dump's table of contents is read back (pg_restore --list) before it
+#         gets its final name; a failed run leaves no file and exits non-zero.
+# Restore test (into a throwaway container, never the live database):
+#         sudo /usr/local/sbin/pe-db-restore-test [dump file]
+# Copy:   each good dump is also copied to s3://$BUCKET/dumps/<network>/, where it is
+#         kept for 60 days (the bucket's rule). The local files cover a bad migration, a
+#         bad deploy or a damaged database; the copy covers the loss of the host. A failed
+#         copy fails the run, with the local dump kept.
+#
+# Added 2026-11-27 by infraclaw on the DigitalOcean droplet (requested by Pasta through
+# Dob, #infra-claw); the copy to S3 was added with the move to AWS, 2026-12-08.
+# Lives outside /opt/pe-prod on purpose: a compose or image deploy does not touch it.
+# Source: dashpay/infra, stacks/network-services/files/explorer/.
+set -euo pipefail
+umask 077
+
+DIR=/var/backups/pe-db
+DB=indexer
+DBUSER=indexer
+KEEP_NEWEST=14
+KEEP_SUNDAYS_DAYS=56
+MIN_FREE_GB=10
+BUCKET=dash-platform-explorer-backups-854439639386
+NETWORK=$(sed -n 's/^NETWORK=//p' /opt/pe-prod/.env)
+
+log() { echo "pe-db-backup: $*"; }
+die() { log "FAILED: $*" >&2; exit 1; }
+
+exec 9>/run/lock/pe-db-backup.lock
+flock -n 9 || die "another run holds the lock"
+
+mkdir -p "$DIR"
+chmod 700 "$DIR"
+
+C=$(docker ps -q --filter label=com.docker.compose.project=pe --filter label=com.docker.compose.service=postgres)
+[ -n "$C" ] || die "no running postgres container of compose project pe"
+[ "$(wc -l <<<"$C")" = 1 ] || die "more than one postgres container of compose project pe"
+
+FREE_GB=$(( $(df -B1 --output=avail "$DIR" | tail -1) / 1073741824 ))
+[ "$FREE_GB" -ge "$MIN_FREE_GB" ] || die "only ${FREE_GB} GB free on $(df --output=target "$DIR" | tail -1), need ${MIN_FREE_GB}"
+
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+TMP="$DIR/.indexer-$TS.dump.partial"
+OUT="$DIR/indexer-$TS.dump"
+trap 'rm -f "$TMP"' EXIT
+find "$DIR" -maxdepth 1 -name '.indexer-*.dump.partial' -mmin +1440 -delete
+
+T0=$(date +%s)
+docker exec "$C" pg_dump -U "$DBUSER" -Fc "$DB" > "$TMP" || die "pg_dump failed"
+
+# The archive must be readable and must hold table data.
+TOC=$(docker exec -i "$C" pg_restore --list < "$TMP") || die "pg_restore --list cannot read the new dump"
+NDATA=$(grep -c ' TABLE DATA ' <<<"$TOC" || true)
+SIZE=$(stat -c %s "$TMP")
+[ "$NDATA" -ge 1 ] || die "the new dump lists no table data"
+[ "$SIZE" -ge 1048576 ] || die "the new dump is only $SIZE bytes"
+
+mv "$TMP" "$OUT"
+trap - EXIT
+log "ok $OUT size=$SIZE bytes tables_with_data=$NDATA took=$(( $(date +%s) - T0 ))s"
+
+# Retention. Only after a good dump, and only files this script names.
+NOW=$(date -u +%s)
+i=0
+while read -r f; do
+  i=$((i + 1))
+  [ "$i" -le "$KEEP_NEWEST" ] && continue
+  d=$(sed -E 's/^indexer-([0-9]{4})([0-9]{2})([0-9]{2})T.*/\1-\2-\3/' <<<"$(basename "$f")")
+  age_days=$(( (NOW - $(date -u -d "$d" +%s)) / 86400 ))
+  if [ "$(date -u -d "$d" +%u)" = 7 ] && [ "$age_days" -le "$KEEP_SUNDAYS_DAYS" ]; then continue; fi
+  rm -f -- "$f"
+  log "pruned $(basename "$f") (${age_days} days old)"
+done < <(find "$DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/indexer-[0-9]{8}T[0-9]{6}Z\.dump' | sort -r)
+
+COUNT=$(find "$DIR" -maxdepth 1 -type f -name 'indexer-*.dump' | wc -l)
+TOTAL=$(du -sh "$DIR" | cut -f1)
+log "kept $COUNT dumps, $TOTAL in $DIR, ${FREE_GB} GB free before this run"
+
+# The copy off the host, with the host's own role. Last, so that a failure here
+# leaves the local dump and its retention as they are.
+[ -n "$NETWORK" ] || die "no NETWORK in /opt/pe-prod/.env: the dump was not copied to S3"
+/snap/bin/aws s3 cp --only-show-errors "$OUT" "s3://$BUCKET/dumps/$NETWORK/$(basename "$OUT")" \
+  || die "the dump was made but not copied to s3://$BUCKET/dumps/$NETWORK/"
+log "copied to s3://$BUCKET/dumps/$NETWORK/$(basename "$OUT")"

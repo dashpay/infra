@@ -1,0 +1,104 @@
+#!/bin/bash
+# pe-set-image: move one service of the Explorer on this host to an image from the registry.
+#
+#   pe-set-image <api|indexer|frontend> <tag> [--try-only]
+#   pe-set-image <api|indexer|frontend> --rollback
+#
+# <tag> is a tag in the ECR repository platform-explorer/<service> (built by the CodeBuild
+# project platform-explorer-images; dashpay/infra, stacks/network-services). For the frontend
+# give the tag without the network: `2.6.2-1a2b3c4d`, and this host's network is added.
+#
+# What it does: pulls the image with the host's own role; starts it in a throwaway container
+# beside the running one and checks that it answers (api, frontend) or that the binary runs
+# (indexer); then tags the running image <local>-prev, the new one with the local name the
+# compose file uses, and recreates that one service. Nothing else is restarted.
+# --try-only stops before the swap. --rollback puts <local>-prev back.
+#
+# It does not run database migrations. If a new indexer has more migrations than the
+# database, dump the database first (systemctl start pe-db-backup) and run them:
+#   cd /opt/pe-prod && docker compose run --rm indexer /app/indexer migrate
+#
+# Source: dashpay/infra, stacks/network-services/files/explorer/.
+set -euo pipefail
+
+service=${1:?usage: pe-set-image <api|indexer|frontend> <tag>|--rollback [--try-only]}
+what=${2:?give a tag, or --rollback}
+only_try=${3:-}
+cd /opt/pe-prod
+network=$(sed -n 's/^NETWORK=//p' .env)
+registry=854439639386.dkr.ecr.us-west-2.amazonaws.com
+
+case "$service" in
+  api) local_tag=pe-api:local; prev=pe-api:local-prev ;;
+  indexer) local_tag=pe-indexer:local; prev=pe-indexer:local-prev ;;
+  frontend) local_tag=pe-frontend:$network-prod; prev=pe-frontend:$network-prod-prev ;;
+  *) echo "unknown service $service" >&2; exit 2 ;;
+esac
+
+id_of() { docker image inspect "$1" --format '{{.Id}}' 2>/dev/null | cut -c8-19; }
+recreate() {
+  docker compose up -d --no-deps "$service" 2>&1 | tail -1
+  sleep 20
+  docker compose ps --format '{{.Service}}\t{{.Image}}\t{{.Status}}' "$service"
+}
+
+if [ "$what" = --rollback ]; then
+  [ -n "$(id_of "$prev")" ] || { echo "there is no $prev on this host" >&2; exit 1; }
+  now=$(id_of "$local_tag")
+  docker tag "$prev" "$local_tag"
+  echo "$local_tag: $now -> $(id_of "$local_tag") (was $prev)"
+  recreate
+  exit 0
+fi
+
+[ "$service" = frontend ] && what="$what-$network"
+remote="$registry/platform-explorer/$service:$what"
+/snap/bin/aws ecr get-login-password --region us-west-2 | docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1
+docker pull --quiet "$remote" >/dev/null
+new=$(id_of "$remote")
+now=$(id_of "$local_tag")
+echo "$service: running $now, new $new ($remote)"
+[ "$new" != "$now" ] || { echo "that image is already the running one"; exit 0; }
+
+# Try it beside the running one: same network, same settings, no published port.
+docker rm -f pe-try >/dev/null 2>&1 || true
+ok=0
+case "$service" in
+  api)
+    # The compose service names the local tag, so start the new image by hand with the service's settings.
+    envfile=$(mktemp); docker compose config --format json | python3 -c '
+import json, sys
+for k, v in json.load(sys.stdin)["services"]["api"]["environment"].items(): print("%s=%s" % (k, v))' > "$envfile"
+    docker run -d --name pe-try --env-file "$envfile" --network pe_pe "$remote" >/dev/null
+    rm -f "$envfile"
+    docker network connect "$(sed -n 's/^DASHMATE_NETWORK=//p' .env)" pe-try
+    for i in $(seq 1 30); do
+      if docker exec pe-try node -e "fetch('http://127.0.0.1:3005/status').then(r=>r.json()).then(d=>{if(!d.api.block.height)process.exit(1);console.log('try: /status height',d.api.block.height,'node',JSON.stringify(d.versions&&d.versions.software))}).catch(()=>process.exit(1))" 2>/dev/null; then ok=1; break; fi
+      sleep 2
+    done
+    ;;
+  frontend)
+    docker run -d --name pe-try --network pe_pe --memory 1g "$remote" >/dev/null
+    for i in $(seq 1 30); do
+      if docker exec pe-try wget -q -O /dev/null http://127.0.0.1:3000/ 2>/dev/null; then ok=1; break; fi
+      sleep 2
+    done
+    [ "$ok" = 1 ] && for path in /blocks /transactions /validators; do
+      docker exec pe-try wget -q -O /dev/null "http://127.0.0.1:3000$path" || ok=0
+    done
+    ;;
+  indexer)
+    # Two indexers must not write one database, so the new one is only asked to start and say what it is.
+    if docker run --rm --name pe-try --entrypoint /app/indexer "$remote" --help >/dev/null 2>&1 || \
+       docker run --rm --name pe-try --entrypoint /bin/sh "$remote" -c 'test -x /app/indexer && ls /app/migrations | wc -l' ; then ok=1; fi
+    ;;
+esac
+docker logs --tail 5 pe-try 2>/dev/null | cut -c1-160 || true
+docker rm -f pe-try >/dev/null 2>&1 || true
+[ "$ok" = 1 ] || { echo "the new image did not pass the try; nothing was changed" >&2; exit 1; }
+echo "try: passed"
+[ "$only_try" = --try-only ] && { echo "--try-only: nothing was changed"; exit 0; }
+
+docker tag "$local_tag" "$prev"
+docker tag "$remote" "$local_tag"
+recreate

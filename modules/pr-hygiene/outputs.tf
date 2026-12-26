@@ -36,3 +36,14 @@ output "deploy_target" {
 output "backup_bucket" {
   value = aws_s3_bucket.backup.bucket
 }
+
+output "decisions" {
+  description = "The decisions service on this host, or null when it is off. deploy_role_arn is null until a repository is allowed to deploy."
+  value = local.decisions_on ? {
+    url             = "https://${local.dec_hostname}"
+    deploy_document = aws_ssm_document.decisions_deploy[0].name
+    deploy_target   = "Key=tag:Service,Values=${var.name}"
+    deploy_role_arn = one(module.decisions_deploy_role[*].arn)
+    backup_prefix   = "s3://${aws_s3_bucket.backup.bucket}/decisions/daily/"
+  } : null
+}

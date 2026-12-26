@@ -233,7 +233,9 @@ locals {
   # arrives after launch, and cloud-init does not retry a package step that
   # ran before the host had a way out.
   cloud_config = {
-    write_files = [
+    # The decisions service's files and commands are in decisions.tf; both
+    # lists are empty when it is off.
+    write_files = concat([
       { path = "/etc/pr-hygiene/host.env", permissions = "0644", content = local.host_env },
       { path = "/etc/pr-hygiene/compose.yaml", permissions = "0644", content = yamlencode(local.compose) },
       { path = "/etc/pr-hygiene/nginx-http.conf", permissions = "0644", content = templatefile("${path.module}/files/nginx-http.conf.tftpl", local.nginx_vars) },
@@ -250,12 +252,12 @@ locals {
       { path = "/etc/systemd/system/pr-hygiene-tls.service", permissions = "0644", content = local.unit_tls },
       { path = "/etc/systemd/system/pr-hygiene-backup.service", permissions = "0644", content = local.unit_backup },
       { path = "/etc/systemd/system/pr-hygiene-backup.timer", permissions = "0644", content = local.timer_backup },
-    ]
-    runcmd = [
+    ], local.dec_write_files)
+    runcmd = concat([
       ["systemctl", "daemon-reload"],
       ["systemctl", "enable", "pr-hygiene-bootstrap.service"],
       ["systemctl", "start", "--no-block", "pr-hygiene-bootstrap.service"],
-    ]
+    ], local.dec_runcmd)
   }
 
   user_data = "#cloud-config\n${yamlencode(local.cloud_config)}"
@@ -297,5 +299,13 @@ resource "aws_instance" "this" {
 
   lifecycle {
     ignore_changes = [ami]
+
+    # EC2 takes 16 KB of user data, counted before its base64 encoding. The
+    # host's files are sent gzipped; this stops a plan, not a launch, when
+    # they outgrow it.
+    precondition {
+      condition     = length(base64gzip(local.user_data)) * 3 / 4 <= 16384
+      error_message = "The host's files no longer fit in 16 KB of user data, gzipped. Shorten them, or deliver them another way."
+    }
   }
 }

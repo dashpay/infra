@@ -51,4 +51,27 @@ resource "aws_s3_bucket_lifecycle_configuration" "backup" {
       days_after_initiation = 1
     }
   }
+
+  # The decisions service's copies (decisions.tf), under their own prefix
+  # and with their own retention.
+  dynamic "rule" {
+    for_each = var.decisions != null ? [var.decisions] : []
+
+    content {
+      id     = "expire-decisions-backups"
+      status = "Enabled"
+
+      filter {
+        prefix = "decisions/daily/"
+      }
+
+      expiration {
+        days = rule.value.backup_retention_days
+      }
+
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 1
+      }
+    }
+  }
 }
