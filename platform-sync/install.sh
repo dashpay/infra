@@ -130,7 +130,7 @@ install -m 644 "$here/systemd/platform-sync-release-watch.service" "$here/system
 # The nightly: asks for a replay of the newest release on both networks at 00:30 UTC.
 install -m 644 "$here/systemd/platform-sync-nightly.service" "$here/systemd/platform-sync-nightly.timer" \
   /etc/systemd/system/
-# The firewall unit carries the mainnet subnet; change both together.
+# The firewall unit carries both subnets, and platform_sync.py the same rules: change them together.
 install -m 644 "$here/systemd/platform-sync-firewall.service" /etc/systemd/system/platform-sync-firewall.service
 systemctl daemon-reload
 systemctl enable --now platform-sync-firewall.service

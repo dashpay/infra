@@ -296,7 +296,8 @@ received message a second time as "sent" under an empty `peer_id`.
   still dials the other peers it learns about, `allowlist-only` or not, so
   `platform-sync-firewall.service` adds one rule to Docker's `DOCKER-USER`
   chain: nothing from the mainnet stack's subnet is forwarded outside Docker's
-  private range. A mainnet replay uses no internet data beyond the image.
+  private range. A mainnet replay uses no internet data beyond the image, and
+  none starts without that rule (next section).
 - **testnet**: there is no local source, so the blocks come from the public
   network. Two costs:
   - **A replay**: 1.6 GB of block messages at height 719,000 (first run,
@@ -313,6 +314,62 @@ received message a second time as "sent" under an empty `peer_id`.
     included (five-minute samples on 2026-11-21, a quiet hour on testnet).
     Whether four peers slow a replay down has not been measured yet; the
     first one ran at 85 blocks a second with 30.
+
+## What the stacks can reach
+
+Drive and Tenderdash run images that a request names, so what the two stacks
+can reach is limited at the network level, with REJECT rules in Docker's
+`DOCKER-USER` chain:
+
+| Stack | Subnet | Forwarded traffic that is rejected |
+|---|---|---|
+| mainnet | `172.30.25.0/24` | everything outside `172.16.0.0/12`, Docker's private range |
+| testnet | `172.30.24.0/24` | `10.0.0.0/8`, `100.64.0.0/10` (the tailnet), `169.254.0.0/16`, `192.168.0.0/16` (the LAN) |
+
+Testnet keeps the internet, which it syncs from, and `172.16.0.0/12`.
+
+`platform-sync-firewall.service` adds the rules when Docker starts. A firewall
+reload empties the chain, and a boot at which that unit fails leaves it
+without them, so each daemon looks for its stack's rules every 30 seconds and
+puts back what is missing (`isolation_rules` in `platform_sync.py`; the
+journal says when). **No replay starts unless its stack's rules are in
+place**: if they cannot be put back the request fails and says so. Because
+the daemons put them back, stopping the unit does not lift the fence while
+they run.
+
+**What these rules do not cover: the host itself.** `DOCKER-USER` sees
+forwarded packets only. A packet from a container to one of the host's own
+addresses is not forwarded but delivered to the host, so no rule above
+applies to it, on either network. A container of either stack can open a
+connection to whatever listens on the host on an address other than loopback:
+on the gateway of its own network (`172.30.24.1`, `172.30.25.1`), on the
+host's LAN address, on its tailnet address. The mainnet stack needs two such
+services, the observer's Core P2P and Tenderdash P2P (`172.30.25.1:9999` and
+`:26656`); by the files in this directory neither stack needs any other. The
+host's firewall for the CI runners' bridges does not cover these two networks.
+
+What would close it: rules in the host's input path that reject new
+connections arriving from `172.30.24.0/24` and `172.30.25.0/24`, except TCP
+9999 and 26656 to `172.30.25.1` from the mainnet subnet. They are not in this
+directory, because they could not be tried from here: which services listen
+on the host, and whether anything on it is reached from those two bridges
+that these files do not show, has to be read on the host first. The table
+that already does this for the CI bridges is the natural place.
+
+Also left as it is: traffic inside `172.16.0.0/12`. Other Docker networks on
+the host are in that range, and what separates a stack from them is Docker's
+own isolation between bridge networks, not these rules.
+
+**Before the testnet rules go on a host, look at its resolver.** Docker's
+resolver in a container sends a lookup on to the host's upstream server from
+the container's own network, unless that server is a loopback address of the
+host. If the upstream is in a fenced range (a router on the LAN, the tailnet's
+resolver), the testnet stack's lookups are rejected from then on.
+`sudo docker exec <testnet core container> cat /etc/resolv.conf` shows it:
+recent Docker versions name the upstream servers in an `ExtServers` comment.
+If one of them is in a fenced range, the exception has to be made in the unit
+and in `isolation_rules` both: the daemon inserts a missing reject at the top
+of the chain, above a rule that was added by hand.
 
 ## Operating it
 
@@ -435,12 +492,20 @@ sudo chmod 700 /srv/platform-sync/spool/requests
    runner `<hostname>-platform-sync` (label `platform-sync`). Stopping the
    container only leaves it listed as offline; removing it there is what ends
    its registration.
-6. Install the code (`install.sh`, or copy the Python files and units by
-   hand), then `sudo systemctl enable --now platform-sync-nightly.timer` and
+6. Before the new firewall unit and daemons run, look at the resolver the
+   testnet containers are given ("What the stacks can reach"): the testnet
+   rules are new.
+7. Install the code (`install.sh`, or copy the Python files, the units and
+   `compose.override.yml` by hand), then
+   `sudo systemctl enable --now platform-sync-nightly.timer` and
    `sudo systemctl restart platform-sync-firewall platform-sync@testnet platform-sync@mainnet`:
    units that were running keep the code they started with. Restarting a
    daemon does not stop a replay; it fails a request that was claimed but not
    yet started.
+8. Look: `sudo iptables -S DOCKER-USER` has the five REJECT rules,
+   `systemctl list-timers platform-sync-nightly.timer` names the next 00:30
+   UTC, and `sudo python3 /opt/platform-sync/platform_sync.py resolve --network testnet`
+   prints what `auto` comes to.
 
 A daemon of this code drops a request file that root did not write, so a
 runner that is still there can no longer ask for anything once the daemons
@@ -466,6 +531,6 @@ files there, so re-own the spool all the same.
 | `compose.override.yml` | Data location, ports, log and resource caps |
 | `pscompose` | `docker compose` for one stack, for people |
 | `systemd/platform-sync@.service` | One daemon per network |
-| `systemd/platform-sync-firewall.service` | Keeps the mainnet stack off the internet |
+| `systemd/platform-sync-firewall.service` | Keeps the mainnet stack off the internet and the testnet stack off the networks around the host |
 | `install.sh` | Builds the host side from nothing |
 | `test_platform_sync.py`, `test_release_watch.py` | `python3 -m unittest platform-sync/test_platform_sync.py platform-sync/test_release_watch.py` |

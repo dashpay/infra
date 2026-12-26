@@ -230,6 +230,27 @@ def sum_p2p_bytes(metrics_text):
 # Docker's private range on this host. Traffic that stays inside it (other containers,
 # the mainnet observer) is not internet traffic.
 LOCAL_RANGE = "172.16.0.0/12"
+# Where a stack that syncs from the internet still has no business: the other private
+# ranges (the LAN among them), the tailnet's range and link-local.
+FENCED_RANGES = ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.168.0.0/16")
+
+
+def isolation_rules(network, subnet):
+    """The REJECT rules that fence a stack's forwarded traffic, as they stand in DOCKER-USER.
+
+    platform-sync-firewall.service adds them when Docker starts, and the daemon looks for
+    them with `iptables -C` and puts back what is missing. The two must say the same to the
+    letter, or the daemon adds a second copy (test_platform_sync.py runs the unit's command).
+
+    mainnet takes both chains from the observer on this host: nothing of it goes outside
+    Docker's private range. testnet syncs from the internet and keeps it, and is kept off
+    the ranges around the host. Neither covers traffic to the host's own addresses, which is
+    not forwarded (README, "What the stacks can reach").
+    """
+    reject = ["-j", "REJECT", "--reject-with", "icmp-net-prohibited"]
+    if network == "mainnet":
+        return [["-s", subnet, "!", "-d", LOCAL_RANGE, *reject]]
+    return [["-s", subnet, "-d", fenced, *reject] for fenced in FENCED_RANGES]
 
 
 def counting_rules(subnet, tag):
@@ -353,6 +374,7 @@ class Sync:
         self.state = read_json(self.state_file) or {"phase": "idle", "run": None, "last_passed": None,
                                                      "last_request": None, "pulled": []}
         self.samples = collections.deque(maxlen=400)
+        self.isolated = None  # whether the stack's REJECT rules were in place at the last look
         self.last_counters = None
         self.reported = (0, None, None)  # when, which phase, last error
 
@@ -457,14 +479,48 @@ class Sync:
                        stateFreeGiB=round(m.free / g, 2))
         return out
 
+    def isolate(self):
+        """Puts back the stack's REJECT rules that are missing. True when all are in place.
+
+        platform-sync-firewall.service adds them once, when Docker starts. A firewall
+        reload, or that unit losing a race at boot, leaves DOCKER-USER without them, and
+        nothing else would notice: the stack would just reach more than it should. They are
+        inserted, not appended: they go before the counting rules and before whatever
+        accepts further down.
+        """
+        ok = False
+        try:
+            subnet = parse_env(self.env_file).get("DOCKER_NETWORK_SUBNET")
+            rules = isolation_rules(self.net, subnet) if subnet else []
+            ok = bool(rules)
+            for rule in rules:
+                if sh(["iptables", "-w", "5", "-C", "DOCKER-USER", *rule], check=False, timeout=30).returncode == 0:
+                    continue
+                sh(["iptables", "-w", "5", "-I", "DOCKER-USER", *rule], check=False, timeout=30)
+                back = sh(["iptables", "-w", "5", "-C", "DOCKER-USER", *rule], check=False, timeout=30).returncode == 0
+                if back:
+                    log("DOCKER-USER had lost a rule that fences this stack; put back:", " ".join(rule))
+                ok = ok and back
+        except OSError as e:  # no iptables to run
+            ok = False
+            if self.isolated is not False:
+                log("iptables cannot be run:", e)
+        if not ok and self.isolated is not False:  # said when it starts, not on every tick
+            log("the rules that fence this stack are not all in DOCKER-USER and could not be put back; "
+                "no replay starts until they are (systemctl restart platform-sync-firewall)")
+        self.isolated = ok
+        return ok
+
     def internet_counters(self):
         """Bytes the whole stack exchanged with the internet, counted by the kernel.
 
         Two rules in Docker's DOCKER-USER chain count what is forwarded between the
         stack's subnet and anything outside Docker's private range. They are appended,
         so on mainnet they sit behind the REJECT rule and stay at zero. The rules are
-        put back when missing (a reboot or a firewall reload empties the chain).
+        put back when missing (a reboot or a firewall reload empties the chain), and so
+        are the REJECT rules, first, so that they stay in front.
         """
+        self.isolate()
         subnet = parse_env(self.env_file).get("DOCKER_NETWORK_SUBNET")
         if not subnet:
             return {}
@@ -826,6 +882,12 @@ class Sync:
         if free < self.lim["min_free_gib_start"]:
             return self.reject(run, "failed",
                                f"only {free} GiB free in {self.root}, need {self.lim['min_free_gib_start']}")
+        # No replay without the fence. Without it the mainnet stack syncs from the internet,
+        # over the satellite link, and the testnet stack reaches the networks around the host.
+        # isolate() puts a missing rule back, so what is absent here could not be put back.
+        if not self.isolate():
+            return self.reject(run, "failed", "the firewall rules that fence this stack are not in DOCKER-USER "
+                                              "and could not be put back (platform-sync-firewall.service)")
         if not self.inspect("core") or self.inspect("core")["status"] != "running":
             self.compose("up", "-d", "--no-deps", "core")
         deadline = time.time() + self.lim["core_wait_minutes"] * 60
@@ -1064,6 +1126,10 @@ class Sync:
         else:
             if phase == "following":
                 self.follow()
+            else:
+                # Idle or failed: nothing reads the counters, which is where the fence is
+                # looked after otherwise. Core runs in every phase.
+                self.isolate()
             if self.retry_pending():
                 req = self.next_request()
                 if req:

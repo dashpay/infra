@@ -3,13 +3,15 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import platform_sync as ps  # noqa: E402
 
 SHA = "a" * 40
@@ -37,6 +39,8 @@ class Host:
         self.images = {}      # reference -> image id: what is on the host
         self.digests = {}     # image id -> the registry digests Docker knows it by
         self.containers = {}  # container id -> image id
+        self.rules = []       # the DOCKER-USER chain, first rule first
+        self.iptables = True  # False: every iptables command fails
         self.calls = []
 
     def __call__(self, cmd, check=True, timeout=600, **kw):
@@ -67,6 +71,24 @@ class Host:
             return 0, "", ""
         if cmd[:2] == ["docker", "inspect"]:
             return 1, "", "Error: No such object"   # no container of the stack exists
+        if cmd[0] == "iptables":
+            return self.firewall(cmd[3:] if cmd[1:3] == ["-w", "5"] else cmd[1:])
+        return 0, "", ""
+
+    def firewall(self, args):
+        if not self.iptables:
+            return 4, "", "iptables: Permission denied (you must be root)"
+        if args[:2] == ["-v", "-S"]:
+            return 0, "".join(f"-A {args[2]} {' '.join(rule)} -c 1 100\n" for rule in self.rules), ""
+        op, rule = args[0], args[2:]
+        if op == "-C":
+            return (0 if rule in self.rules else 1), "", ""
+        if op == "-A":
+            self.rules.append(rule)
+        elif op == "-I":
+            self.rules.insert(0, rule)
+        elif op == "-D" and rule in self.rules:
+            self.rules.remove(rule)
         return 0, "", ""
 
     def ran(self, *start):
@@ -432,26 +454,35 @@ class Spool(unittest.TestCase):
 class OnHost(unittest.TestCase):
     """A daemon whose Docker is a Host, on a node that is ready for a replay."""
 
+    SUBNETS = {"testnet": "172.30.24.0/24", "mainnet": "172.30.25.0/24"}
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.s = make_sync(self.dir.name)
         self.host = Host()
         self._sh, ps.sh = ps.sh, self.host
         self.host.registry = {"dashpay/drive:1": "sha256:" + "d" * 64, "dashpay/tenderdash:1": "sha256:" + "e" * 64}
-        # What start_run wants before it looks at images: the filesystems mounted, room, Core synced.
+        # The fence as platform-sync-firewall.service leaves it.
+        self.host.rules = [r for net, subnet in self.SUBNETS.items() for r in ps.isolation_rules(net, subnet)]
         self._ismount, ps.os.path.ismount = os.path.ismount, lambda path: True
-        self.s.disk = lambda: {"freeGiB": 100}
-        self.s.inspect = lambda service: {"status": "running", "image_id": None} if service == "core" else None
-        self.s.core_ready = lambda: (True, 1)
-        self.s.counters = lambda: {}   # no Tenderdash to ask for its metrics
+        self.s = self.node("testnet")
+
+    def node(self, network):
+        """A daemon with what start_run wants before it looks at images: the filesystems mounted, room, Core synced."""
+        s = make_sync(self.dir.name, network, self.SUBNETS[network])
+        s.disk = lambda: {"freeGiB": 100}
+        s.inspect = lambda service: {"status": "running", "image_id": None} if service == "core" else None
+        s.core_ready = lambda: (True, 1)
+        s.counters = lambda: {}   # no Tenderdash to ask for its metrics
+        return s
 
     def tearDown(self):
         ps.sh, ps.os.path.ismount = self._sh, self._ismount
         self.dir.cleanup()
 
-    def ask(self, rid, image="dashpay/drive:1", tenderdash="dashpay/tenderdash:1"):
-        self.s.start_run(ps.validate_request({"id": rid, "network": "testnet", "image": image,
-                                              "tenderdash_image": tenderdash}, "testnet"))
+    def ask(self, rid, image="dashpay/drive:1", tenderdash="dashpay/tenderdash:1", s=None):
+        s = s or self.s
+        s.start_run(ps.validate_request({"id": rid, "network": s.net, "image": image,
+                                         "tenderdash_image": tenderdash}, s.net))
         return ps.read_json(os.path.join(self.dir.name, "spool", "status", "results", f"{rid}.json"))
 
 
@@ -522,6 +553,116 @@ class Images(OnHost):
         self.assertEqual((res["id"], res["network"], res["requestedImage"], res["requestedTenderdashImage"]),
                          ("r6", "testnet", "dashpay/drive:1", "dashpay/tenderdash:absent"))
         self.assertGreaterEqual(ps.parse_iso(res["finishedAt"]), ps.parse_iso(res["requestedAt"]))
+
+
+def firewall_unit():
+    """The firewall unit: beside the tests in the repository, where systemd has it on a host."""
+    for path in (os.path.join(HERE, "systemd", "platform-sync-firewall.service"),
+                 "/etc/systemd/system/platform-sync-firewall.service"):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def unit_rules(which):
+    """What the firewall unit has iptables do on start (ExecStart) or stop (ExecStop).
+
+    Its own shell command is run, with the subnets of its Environment line and with an
+    iptables that only writes down how it was called and finds no rule already there.
+    Returns (the unit's environment, the operations, the rules they were for).
+    """
+    with open(firewall_unit()) as f:
+        text = f.read()
+    env = dict(kv.split("=", 1) for kv in re.search(r"^Environment=(.*)$", text, re.M).group(1).split())
+    script = re.search(r"^%s=/bin/sh -c '(.*)'$" % which, text, re.M).group(1)
+    stub = 'iptables() { printf "%s\\n" "$*"; case " $* " in *" -C "*) return 1;; esac; }; '
+    out = subprocess.run(["/bin/sh", "-c", stub + script], env={**env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                         capture_output=True, text=True, check=True).stdout
+    calls = [line.split() for line in out.splitlines()]
+    assert all(c[:2] == ["-w", "5"] and c[3] == "DOCKER-USER" for c in calls), calls
+    return env, [c[2] for c in calls], [c[4:] for c in calls if c[2] != "-C"]
+
+
+class Fence(OnHost):
+    """The REJECT rules around a stack: the unit's and the daemon's are the same, they are
+    kept in place, and no replay starts without them."""
+
+    def every_rule(self, env):
+        return ps.isolation_rules("mainnet", env["MAINNET_SUBNET"]) + ps.isolation_rules("testnet", env["TESTNET_SUBNET"])
+
+    def test_what_fences_which_stack(self):
+        reject = ["-j", "REJECT", "--reject-with", "icmp-net-prohibited"]
+        self.assertEqual(ps.isolation_rules("mainnet", "172.30.25.0/24"),
+                         [["-s", "172.30.25.0/24", "!", "-d", "172.16.0.0/12", *reject]])
+        # testnet keeps the internet and Docker's range; these four it does not get to.
+        self.assertEqual(ps.isolation_rules("testnet", "172.30.24.0/24"),
+                         [["-s", "172.30.24.0/24", "-d", d, *reject]
+                          for d in ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.168.0.0/16")])
+
+    @unittest.skipUnless(os.path.exists("/bin/sh") and firewall_unit(), "needs /bin/sh and the unit file")
+    def test_the_unit_adds_the_very_rules_the_daemon_looks_for(self):
+        env, ops, added = unit_rules("ExecStart")
+        self.assertEqual(sorted(added), sorted(self.every_rule(env)))
+        self.assertEqual(ops, ["-C", "-I"] * len(added))          # looked for first, inserted when absent
+        env, ops, removed = unit_rules("ExecStop")
+        self.assertEqual((sorted(removed), set(ops)), (sorted(self.every_rule(env)), {"-D"}))
+        self.assertEqual(env, {"TESTNET_SUBNET": self.SUBNETS["testnet"], "MAINNET_SUBNET": self.SUBNETS["mainnet"]})
+        # And the subnets are the ones install.sh gives the two stacks (it is not copied to a host).
+        if os.path.exists(os.path.join(HERE, "install.sh")):
+            with open(os.path.join(HERE, "install.sh")) as f:
+                self.assertEqual(dict(re.findall(r"^(TESTNET_SUBNET|MAINNET_SUBNET)=(\S+)$", f.read(), re.M)), env)
+
+    def test_an_emptied_chain_gets_the_rejects_back_in_front_of_the_counting_rules(self):
+        for network in ("testnet", "mainnet"):
+            s, rejects = self.node(network), ps.isolation_rules(network, self.SUBNETS[network])
+            self.host.rules = []                              # a firewall reload, or a boot at which the unit lost
+            s.internet_counters()
+            self.assertEqual(sorted(self.host.rules[:len(rejects)]), sorted(rejects), network)
+            self.assertEqual(len(self.host.rules), len(rejects) + 2, network)   # then the two counting rules
+            self.assertTrue(s.isolated)
+            s.internet_counters()
+            self.assertEqual(len(self.host.rules), len(rejects) + 2, network)   # nothing is added twice
+
+    def test_a_mainnet_replay_starts_only_with_its_reject_in_place(self):
+        m = self.node("mainnet")
+        reject = ps.isolation_rules("mainnet", self.SUBNETS["mainnet"])[0]
+        self.host.rules = []
+        self.assertIsNone(self.ask("m1", s=m))                # no result: it has started
+        self.assertEqual(m.state["phase"], "syncing")
+        self.assertIn(reject, self.host.rules)
+        put_back = self.host.calls.index(["iptables", "-w", "5", "-I", "DOCKER-USER", *reject])
+        first_touch = min(i for i, c in enumerate(self.host.calls) if c[:2] in (["docker", "pull"], ["docker", "compose"]))
+        self.assertLess(put_back, first_touch)                # before an image was pulled or a container touched
+
+    def test_no_replay_while_the_rules_are_absent_and_cannot_be_put_back(self):
+        for network in ("mainnet", "testnet"):
+            s = self.node(network)
+            self.host.rules, self.host.iptables, self.host.calls = [], False, []
+            res = self.ask(f"{network}-1", s=s)
+            self.assertEqual(res["result"], "failed", network)
+            self.assertIn("firewall rules that fence this stack", res["reason"])
+            self.assertEqual(self.host.ran("docker", "pull") + self.host.ran("docker", "compose"), [])
+            self.assertEqual(s.state["phase"], "idle")
+            self.host.iptables = True                         # the unit is restarted, or iptables works again
+            self.assertIsNone(self.ask(f"{network}-2", s=s))
+            self.assertEqual(s.state["phase"], "syncing")
+
+    def test_one_rule_of_four_missing_is_put_back(self):
+        missing = self.host.rules.pop(2)                      # one of testnet's four
+        self.assertTrue(self.s.isolate())
+        self.assertEqual(self.host.rules[0], missing)
+        self.assertEqual(len(self.host.rules), 5)
+
+    def test_the_fence_is_looked_after_while_the_node_is_idle(self):
+        self.host.rules = []
+        self.s.tick()                                         # idle: no counters are read, the fence is still seen to
+        self.assertEqual(sorted(self.host.rules), sorted(ps.isolation_rules("testnet", self.SUBNETS["testnet"])))
+
+    def test_no_iptables_at_all_is_a_fence_that_is_not_there(self):
+        def no_binary(cmd, check=True, timeout=600, **kw):
+            raise FileNotFoundError(cmd[0])
+        ps.sh = no_binary
+        self.assertFalse(self.s.isolate())
 
 
 if __name__ == "__main__":

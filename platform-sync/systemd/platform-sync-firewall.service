@@ -1,11 +1,22 @@
 [Unit]
-Description=Keep the mainnet platform-sync stack off the internet
+Description=Fence the platform-sync stacks: mainnet off the internet, testnet off the networks around the host
 Documentation=https://github.com/dashpay/infra/tree/master/platform-sync
-# The mainnet stack takes both chains from the mainnet observer on this host.
+# Rules in DOCKER-USER, which Docker creates and whose contents it leaves alone.
+# They apply to forwarded traffic only: README, "What the stacks can reach".
+#
+# mainnet: the stack takes both chains from the mainnet observer on this host.
 # Tenderdash still learns other peers from it and dials them (allowlist-only
 # does not stop that in 2.0.0-dev.3), so the rule is made at the network level:
 # nothing from the stack's subnet is forwarded to an address outside Docker's
-# private range. Docker creates DOCKER-USER and leaves its contents alone.
+# private range.
+#
+# testnet: the stack syncs from the internet and keeps it, and Docker's private
+# range with it. It has no business on the other private ranges (the LAN is
+# one), the tailnet's range or link-local: nothing is forwarded there.
+#
+# platform_sync.py looks for these same rules and puts back the ones that are
+# missing (isolation_rules). Change the two together, and the subnets with
+# install.sh.
 After=docker.service
 Requires=docker.service
 PartOf=docker.service
@@ -13,9 +24,9 @@ PartOf=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment=SUBNET=172.30.25.0/24
-ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -s "$SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited 2>/dev/null || iptables -I DOCKER-USER -s "$SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited'
-ExecStop=/bin/sh -c 'iptables -D DOCKER-USER -s "$SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited 2>/dev/null || true'
+Environment=MAINNET_SUBNET=172.30.25.0/24 TESTNET_SUBNET=172.30.24.0/24
+ExecStart=/bin/sh -c 'set -e; rule() { iptables -w 5 -C DOCKER-USER "$@" 2>/dev/null || iptables -w 5 -I DOCKER-USER "$@"; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -j REJECT --reject-with icmp-net-prohibited; done'
+ExecStop=/bin/sh -c 'rule() { iptables -w 5 -D DOCKER-USER "$@" 2>/dev/null || true; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -j REJECT --reject-with icmp-net-prohibited; done'
 
 [Install]
 WantedBy=docker.service
