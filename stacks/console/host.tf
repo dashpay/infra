@@ -66,6 +66,10 @@ resource "aws_instance" "status" {
   # No user_data: the host was set up by hand and no script of that exists.
   # README.md lists the steps.
 
+  # The disk below is deleted with the instance and nothing else holds what
+  # is on it, so the API must refuse to terminate the host.
+  disable_api_termination = true
+
   metadata_options {
     http_endpoint = "enabled"
     http_tokens   = "required"

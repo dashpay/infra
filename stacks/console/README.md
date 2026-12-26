@@ -77,7 +77,9 @@ Delete `imports.tf`, then `terraform apply`.
 Nothing on the host is backed up. There is no snapshot of its disk, no
 image, no AWS Backup plan, no job on the host that copies anything away,
 and the host's role cannot write to S3 (checked 2026-11-20). The disk is
-deleted with the instance. Termination protection is off.
+deleted with the instance. Termination protection is on since December
+2026, so the API refuses to terminate the host; it does not protect the
+disk from anything else.
 
 | Path | What | If it is lost |
 |---|---|---|
