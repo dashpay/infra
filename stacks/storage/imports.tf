@@ -18,26 +18,6 @@ import {
   id = "dash-backups-854439639386-usw2"
 }
 
-import {
-  to = aws_iam_user.backup["wp2021"]
-  id = "backup-wp2021"
-}
-
-import {
-  to = aws_iam_user.backup["forum2023"]
-  id = "backup-forum2023"
-}
-
-import {
-  to = aws_iam_user_policy.backup["wp2021"]
-  id = "backup-wp2021:backup-own-prefix"
-}
-
-import {
-  to = aws_iam_user_policy.backup["forum2023"]
-  id = "backup-forum2023:backup-own-prefix"
-}
-
 # --- Archive of the dashevo account ---
 
 import {

@@ -433,11 +433,6 @@ import {
 }
 
 import {
-  to = aws_vpc_security_group_ingress_rule.mainnet_quorum_recovery_ssh
-  id = "sgr-07d08c41f26f7fff9@us-east-1"
-}
-
-import {
   to = aws_vpc_security_group_egress_rule.mainnet_quorum_recovery_ssh
   id = "sgr-00a29ae434b8c9fec@us-east-1"
 }

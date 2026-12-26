@@ -8,7 +8,7 @@ archive of the old `dashevo` account. Both buckets were created by script on
 
 | File | What |
 |---|---|
-| `backups.tf` | Bucket `dash-backups-854439639386-usw2`, and the IAM users `backup-wp2021` and `backup-forum2023` with their policies |
+| `backups.tf` | Bucket `dash-backups-854439639386-usw2`, and an IAM user with its policy for each host in `backup_hosts` (none since 2026-12-14) |
 | `archive.tf` | Bucket `dash-dashevo-archive-854439639386-usw2` and its bucket policy |
 | `private-buckets.tf` | What both buckets share: public access blocked, ACLs off, encryption |
 | `snapshot.tf` | Snapshot `snap-04da04a6a2a0c072d`, kept on purpose |
@@ -22,10 +22,18 @@ and copies of the site's files to `cowboy/<host>/` in the bucket: on
 `backup-forum-db.sh`, `backup-forum-site.sh`, `forum-backup-db.sh` and
 `forum-backup-site.sh`.
 
-Each host has its own IAM user. It can list the bucket and read and write
-under its own prefix. It cannot delete anything. It can overwrite, which is
-why the bucket is versioned: the overwritten object stays as an older
-version.
+**Neither host can write its backups since 2026-12-12.** Their users,
+`backup-wp2021` and `backup-forum2023`, had their keys switched off that day
+and were deleted on 2026-12-14, because each backup had copied its own
+access key into the bucket (`/root/.aws/credentials`, see below).
+`backup_hosts` in `backups.tf` is empty. To start a host's backups again:
+change its scripts so that they leave `/root/.aws` out, add the host to
+`backup_hosts`, apply, and make its access key by hand.
+
+A host in `backup_hosts` has its own IAM user. It can list the bucket and
+read and write under its own prefix. It cannot delete anything. It can
+overwrite, which is why the bucket is versioned: the overwritten object
+stays as an older version.
 
 Objects move to Glacier Instant Retrieval 30 days after they are written
 (objects under 128 KB stay where they are). They can still be read at once;
@@ -96,9 +104,9 @@ only `dashevo-infra` still exists. If one of these buckets is lost, what was
 in it is gone.
 
 What Terraform does recreate, after deleting `imports.tf` and leaving out
-`snapshot.tf`: two empty buckets with the same settings, and the two users
-with their policies. A bucket name can be used again only once the old
-bucket is completely gone. Then, by hand:
+`snapshot.tf`: two empty buckets with the same settings, and a user with its
+policy for each host in `backup_hosts`. A bucket name can be used again only
+once the old bucket is completely gone. Then, by hand:
 
 1. Make an access key for each backup user and put it in
    `/root/.aws/credentials` on its host.
@@ -112,10 +120,11 @@ made again.
 
 ## What an operator must know
 
-- **The archive bucket is not versioned**, and the old account's `daniel`
-  may still write to it. An object overwritten there is lost. Turn
-  versioning on, or remove the bucket policy once nothing needs to be copied
-  from `dashevo-infra` again.
+- **The old account's `daniel` may still write to the archive bucket.** It
+  is versioned since December 2026, so an object written over there stays
+  as an older version; what was written over before that is gone. Remove
+  the bucket policy once nothing needs to be copied from `dashevo-infra`
+  again.
 - Versioning protects the backups against overwriting, not against someone
   with administrator rights in this account deleting versions. There is no
   MFA delete and no Object Lock.
@@ -123,4 +132,5 @@ made again.
   suits backups that are kept for good; it makes this bucket the wrong place
   for anything short-lived.
 - To add a host: add its name to `backup_hosts` in `backups.tf`, apply, make
-  its access key by hand.
+  its access key by hand. Check first that its backup does not copy the key
+  into the bucket.

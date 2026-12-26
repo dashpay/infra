@@ -896,7 +896,7 @@ class Sync:
             return self.reject(run, "failed",
                                f"only {free} GiB free in {self.root}, need {self.lim['min_free_gib_start']}")
         # No replay without the fence. Without it the mainnet stack syncs from the internet,
-        # over the satellite link, and the testnet stack reaches the networks around the host.
+        # over the host's uplink, and the testnet stack reaches the networks around the host.
         # isolate() puts a missing rule back, so what is absent here could not be put back.
         if not self.isolate():
             return self.reject(run, "failed", "the firewall rules that fence this stack are not in DOCKER-USER "

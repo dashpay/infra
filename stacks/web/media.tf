@@ -1,7 +1,8 @@
 # media.dash.org: the dash.org WordPress media library.
 #
-# WordPress on wp2021 (plugin WP Offload Media) uploads into the bucket as
-# the IAM user below; visitors read through CloudFront. The host name is in
+# WordPress on wp2021 (plugin WP Offload Media) uploaded into the bucket as
+# an IAM user (see the end of this file: nothing can upload at the moment);
+# visitors read through CloudFront. The host name is in
 # the Cloudflare zone dash.org, which Terraform does not manage: the output
 # `dns_by_hand` lists the records to keep there.
 
@@ -132,46 +133,11 @@ data "aws_cloudfront_cache_policy" "caching_optimized" {
   name = "Managed-CachingOptimized"
 }
 
-# The user WordPress uploads as. Its access key is not managed here, so that
-# the secret never reaches Terraform's state: the key lives only in the
-# WordPress option `tantan_wordpress_s3` on wp2021. To rotate it, make a new
-# key by hand, put it in that option, then delete the old one.
-resource "aws_iam_user" "wordpress_media" {
-  name = "wordpress-media"
-
-  tags = local.media_tags
-}
-
-resource "aws_iam_user_policy" "wordpress_media" {
-  name = "media-bucket"
-  user = aws_iam_user.wordpress_media.name
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"]
-        Resource = aws_s3_bucket.media.arn
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "s3:GetObject",
-          "s3:PutObject",
-          "s3:PutObjectAcl",
-          "s3:GetObjectAcl",
-          "s3:DeleteObject",
-          "s3:AbortMultipartUpload",
-          "s3:ListMultipartUploadParts",
-        ]
-        Resource = "${aws_s3_bucket.media.arn}/*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = "s3:ListAllMyBuckets"
-        Resource = "*"
-      },
-    ]
-  })
-}
+# Nothing can upload to the bucket at the moment. WordPress on wp2021
+# uploaded as the IAM user `wordpress-media`, whose access key lived in the
+# WordPress option `tantan_wordpress_s3`, and so in every database dump of
+# that host. The key was switched off on 2026-12-12 and the user deleted on
+# 2026-12-14. The site still serves what is in the bucket; new uploads stay
+# on wp2021 until WordPress is given a way in again. The user and its policy
+# (list the bucket; read, write and delete its objects) are in this file's
+# history.

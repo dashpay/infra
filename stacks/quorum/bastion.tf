@@ -42,11 +42,10 @@ resource "aws_instance" "bastion" {
   subnet_id              = aws_subnet.public["1"].id
   vpc_security_group_ids = [aws_security_group.bastion.id]
 
-  # As found: the instance metadata service still answers version 1
-  # requests.
+  # The metadata service answers version 2 requests only.
   metadata_options {
     http_endpoint               = "enabled"
-    http_tokens                 = "optional"
+    http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
 

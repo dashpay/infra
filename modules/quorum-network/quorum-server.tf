@@ -55,11 +55,15 @@ resource "aws_instance" "quorum_server" {
     core_port   = local.core_rpc_port
   })
 
-  # As found: the instance metadata service still answers version 1
-  # requests.
+  # The API must refuse to terminate it, and the metadata service answers
+  # version 2 requests only: a version 1 request needs no token, so one
+  # request the server could be tricked into making would read the host's
+  # user data.
+  disable_api_termination = true
+
   metadata_options {
     http_endpoint               = "enabled"
-    http_tokens                 = "optional"
+    http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
 

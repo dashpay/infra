@@ -3,10 +3,17 @@
 # under the site's own prefix and invalidate the site's own distribution,
 # and nothing else.
 #
-# The trust accepts every workflow run of the repository, whatever the
-# branch, tag or environment: that is how the roles were made on 2026-11-20.
-# modules/github-oidc-role pins exact subjects and is the stricter choice;
-# moving to it means giving each repository a protected environment first.
+# The trust accepts a workflow run of the repository only when it runs on
+# one of the refs in `deploy_refs`: the branch the site is published from,
+# and for a site that is published by a release, its tags. A run on any
+# other branch, or for a pull request, is refused. Until December 2026 it
+# accepted every run of the repository, so pushing any branch with a
+# workflow in it was enough to replace the site.
+#
+# What this leaves open is whoever may push to that branch or make that
+# tag: protect them in the repository. modules/github-oidc-role with a
+# protected environment is the stricter choice still, and needs the
+# repository's workflow to name the environment.
 
 locals {
   deploys = var.deploy_repository != null
@@ -26,7 +33,9 @@ resource "aws_iam_role" "deploy" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:${var.deploy_repository}:*" }
+        StringLike = {
+          "token.actions.githubusercontent.com:sub" = [for ref in var.deploy_refs : "repo:${var.deploy_repository}:ref:${ref}"]
+        }
       }
     }]
   })

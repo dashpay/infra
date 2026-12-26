@@ -316,10 +316,12 @@ integration named in `local.devposts.setup`, and hands the owner's password
 and the integration's Admin API key to whoever built the host: as
 SecureString parameters under `/devposts/handoff/` in Parameter Store, and
 as `/srv/devposts/deploy/handoff.json` for root. Collect them and delete
-both copies soon: Session Manager's own policy
-(`AmazonSSMManagedInstanceCore`) lets every managed instance in the account
-read parameters, so while they are there, root on any of our hosts can read
-them. A setup that is cut short is taken up again by the next run of the
+both copies soon. Session Manager's own policy
+(`AmazonSSMManagedInstanceCore`) lets a managed instance read every
+parameter; the host roles in this repository carry a Deny for that since
+December 2026 (`modules/no-parameter-reads`), but a role made elsewhere
+with that policy can still read them while they are there. A setup that is
+cut short is taken up again by the next run of the
 bootstrap, as long as `handoff.json` is there.
 
 After that, people and keys are managed in Ghost: Settings, Staff and

@@ -67,6 +67,13 @@ resource "aws_iam_role_policy_attachment" "dnsseed_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the hosts read every parameter in
+# Parameter Store (see the module).
+module "dnsseed_no_parameter_reads" {
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.dnsseed.name
+}
+
 resource "aws_iam_instance_profile" "dnsseed" {
   name = "dnsseed-ssm"
   role = aws_iam_role.dnsseed.name
@@ -120,10 +127,12 @@ resource "aws_instance" "dnsseed" {
     arguments = each.value.arguments
   })
 
+  # A hop limit of 1 keeps the seeder's container from reaching the role's
+  # credentials. It does not use AWS.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   root_block_device {

@@ -71,6 +71,16 @@ resource "aws_iam_role_policy" "status_agent" {
       # The agent pushes its SSH key through EC2 Instance Connect to a host
       # that does not have it yet. Console devnets are not in this list:
       # their hosts are launched with the key pair `dash-status-agent`.
+      #
+      # No mainnet host is in it either. Until December 2026 the role could
+      # also push a key to the hosts tagged `mainnet-support` and to
+      # dn-mainnet-support-seed-1, which made every container on the status
+      # host (see the note at the top of this file) a way on to mainnet
+      # hosts as `ubuntu`. In the 90 days to 2026-12-26 the agent used that
+      # on one day, 2026-09-28, the first of those 90, and its key has been
+      # on those hosts since. A person puts the agent's key on such a host
+      # by hand when the agent gets a new key, or when one of those hosts is
+      # rebuilt or another is added.
       {
         Sid      = "InstanceConnect"
         Effect   = "Allow"
@@ -79,18 +89,9 @@ resource "aws_iam_role_policy" "status_agent" {
         Condition = {
           StringEquals = { "ec2:osuser" = "ubuntu" }
           "ForAnyValue:StringEquals" = {
-            "aws:ResourceTag/DashNetwork" = ["testnet", "devnet-moutai", "mainnet-support"]
+            "aws:ResourceTag/DashNetwork" = ["testnet", "devnet-moutai"]
           }
         }
-      },
-
-      # One mainnet host by id: dn-mainnet-support-seed-1.
-      {
-        Sid       = "InstanceConnectMainnetSeed"
-        Effect    = "Allow"
-        Action    = "ec2-instance-connect:SendSSHPublicKey"
-        Resource  = "${local.ec2_arn}:instance/i-000b136e936bcf347"
-        Condition = { StringEquals = { "ec2:osuser" = "ubuntu" } }
       },
 
       # --- The engine's records (state-table.tf) ----------------------------
@@ -170,11 +171,32 @@ resource "aws_iam_role_policy" "status_agent" {
           "${local.ec2_arn}:network-interface/*",
         ]
       },
+      # The instance and its volume are two statements, because the size
+      # limit is a condition only the instance has: EC2 authorises a launch
+      # once for each resource, and a condition on a key that a resource
+      # does not carry refuses that resource.
+      #
+      # Sizes: the burstable general-purpose families and nothing else. In
+      # the 90 days to 2026-12-26 the console launched t4g.medium and
+      # t3.large only. Without the limit, whoever holds this role could
+      # launch the largest GPU instances the account's quota allows, in any
+      # number, on the account's bill. A devnet that needs another family
+      # needs it added here first.
       {
-        Sid       = "DevnetLaunchOwned"
+        Sid      = "DevnetLaunchOwnedInstance"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = ["${local.ec2_arn}:instance/*"]
+        Condition = {
+          StringEquals = { "aws:RequestTag/dashnet:managed-by" = "dash-network-go" }
+          StringLike   = { "ec2:InstanceType" = ["t3.*", "t3a.*", "t4g.*"] }
+        }
+      },
+      {
+        Sid       = "DevnetLaunchOwnedVolume"
         Effect    = "Allow"
         Action    = "ec2:RunInstances"
-        Resource  = ["${local.ec2_arn}:instance/*", "${local.ec2_arn}:volume/*"]
+        Resource  = ["${local.ec2_arn}:volume/*"]
         Condition = { StringEquals = { "aws:RequestTag/dashnet:managed-by" = "dash-network-go" } }
       },
       {

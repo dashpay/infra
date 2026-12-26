@@ -45,7 +45,11 @@ skip() { echo "exists   $REGISTRY/platform-explorer/$1:$2" >> "$summary"; }
 
 # A clean tree of upstream at a ref, with the patches of one image applied.
 checkout() { # ref image
+  # A ref is a full commit hash, and what is checked out must be that
+  # commit: a name could be a tag or branch upstream made since.
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "ref '$1' is not a full commit hash: write all 40 characters in images.env" >&2; exit 1; }
   git -C "$src" checkout --quiet --force --detach "$1"
+  [ "$(git -C "$src" rev-parse HEAD)" = "$1" ] || { echo "checked out $(git -C "$src" rev-parse HEAD), not $1" >&2; exit 1; }
   git -C "$src" clean --quiet -fdx
   for p in "$here/patches/$2"/*.patch; do
     [ -e "$p" ] || continue

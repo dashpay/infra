@@ -17,15 +17,29 @@ SSM Session Manager: `aws ssm start-session --target <instance id>`.
 `insight.dashevo.org`: the public block explorer and its API for Dash
 mainnet. One host, one load balancer.
 
+**Since 2026-12-11 there are two hosts in `insight.tf`, and the first does
+not serve.** Insight moved to Core 24 on a second host built beside the
+first by hand, `insight-mainnet-2` (`i-094a01e0015e08e2a`, `m7a.2xlarge`, a
+200 GB data volume). The load balancer sends to it. It was adopted on
+2026-12-26 as `aws_instance.insight_serving`: Terraform holds its
+termination protection, its metadata settings and its tags, and could not
+build it again. The first host, `insight-mainnet`
+(`aws_instance.insight`), is stopped and kept with its disks and its
+address. Everything below that says "the host" was written for that first
+host, and the rebuild notes further down have not been tried with two
+hosts.
+
 | File | What |
 |---|---|
-| `insight.tf` | The host `insight-mainnet` (`m7a.large` ordinarily, `us-west-2d`; Terraform does not hold the running host to that size, because it is enlarged when Core runs out of memory), its role `insight-ssm`, its security group, the 150 GB data volume, the Elastic IP `68.67.122.192`, and the image a new host is built from |
+| `insight.tf` | The host `insight-mainnet` (stopped; `m7a.large` ordinarily, `us-west-2d`; Terraform does not hold the running host to that size, because it is enlarged when Core runs out of memory), its role `insight-ssm`, its security group, the 150 GB data volume, the Elastic IP `68.67.122.192`, and the image a new host is built from |
 | `insight-lb.tf` | The load balancer `insight-mainnet`, its listeners (80 and 443), target group, security group and certificate, and the record `insight.dashevo.org` |
 | `files/insight-user-data.yaml` | The host's first-boot instructions |
 
 On the host (Ubuntu 20.04), `/home/ubuntu/docker-compose.yml` runs two
-containers: `dashcore` (`dashpay/dashd:22`) and `insight`
-(`dashpay/insight:4.0.10`). Their configuration, `dash.conf` and
+containers: `dashcore` and `insight`. On the serving host they are
+`dashpay/dashd:24.0.6` and `dashpay/insight:4.0.11`, pinned by digest; on
+the stopped one `dashpay/dashd:22` and `dashpay/insight:4.0.10`. Their
+configuration, `dash.conf` and
 `dashcore-node.json`, is beside the compose file. The load balancer talks to
 Insight on port 3001. nginx on the host's port 80 only serves a 404 and is
 not used.
@@ -53,10 +67,12 @@ To check a seeder: `dig +short dnsseed.dash.org @68.67.122.246` (testnet:
 ### Platform Explorer
 
 `explorer.tf`: `explorer-testnet` (`t3.large`, 100 GB) and `explorer-mainnet`
-(`t3.xlarge`, 200 GB), their shared role `platform-explorer-host`, the
-security group `platform-explorer` (80 and 443 in, IPv4 and IPv6), one
-Elastic IP and one IPv6 address each, the four names under
-`networks.dash.org`, and the bucket their database dumps are copied to.
+(`t3.xlarge`, 200 GB), a role for each (`platform-explorer-host-testnet`,
+`-mainnet`), the security group `platform-explorer` (80 and 443 in, IPv4
+and IPv6), one Elastic IP and one IPv6 address each, the four names under
+`networks.dash.org`, and the bucket their database dumps are copied to. A
+host reaches only its own network's part of that bucket: it writes
+`dumps/<network>/` and reads `transfer/<network>/`.
 
 | Network | Site | API |
 |---|---|---|
@@ -304,6 +320,14 @@ The addresses stay (`prevent_destroy`), so nothing in `dashhq.org` changes.
 
 ### Insight
 
+These notes rebuild the host in `insight.tf` from the image of 2026-11-20,
+which is Core 22. They were written before the move to a second host on
+2026-12-11 and do not cover that host (`aws_instance.insight_serving`), of
+which no image exists. Its data
+volume was made from `snap-0d2afcbe6ed8e2e1d`, a snapshot of the first
+host's volume taken that day: Core 22's data, before Core 24 migrated its
+indexes. Nothing here holds a snapshot of the volume as it is now.
+
 How much has to be restored depends on what is lost.
 
 **The host is lost, the data volume is not.** `terraform apply` launches a
@@ -408,24 +432,40 @@ Cloudflare.
 
 ## What an operator must know
 
-- **Insight is one host in one zone.** There is no second host and no
-  scheduled snapshot of either disk. The image of 2026-11-20 is the only
-  restore point, and it gets older every day.
-- **The data volume is still marked "delete on termination"** on the running
-  instance, because it was created with the instance and not on its own.
-  Terminating the instance in the console or the API deletes the chain data
-  with it. Termination protection is on and must stay on. The flag can be
-  cleared without stopping anything:
+- **Insight is one serving host in one zone.** The stopped first host
+  still holds Core 22. There is no scheduled snapshot of either host's
+  disks and no image of the serving host.
+- **The data volume is still marked "delete on termination"** on both
+  hosts, because each was created with its instance and not on its own.
+  Terminating an instance in the console or the API deletes its chain data
+  with it. Termination protection is on on both (on the serving host since
+  2026-12-26) and must stay on. The flag can be cleared without stopping
+  anything, for the serving host and for the stopped one:
 
   ```sh
+  aws ec2 modify-instance-attribute --instance-id i-094a01e0015e08e2a \
+    --block-device-mappings '[{"DeviceName":"/dev/sdf","Ebs":{"DeleteOnTermination":false}}]'
   aws ec2 modify-instance-attribute --instance-id i-073cce4ac3c49b6f6 \
     --block-device-mappings '[{"DeviceName":"/dev/sdf","Ebs":{"DeleteOnTermination":false}}]'
   ```
 
+- **A container on Docker's own network does not reach its host's role**:
+  the metadata hop limit is 1 on every host of this stack since December
+  2026. What uses a role runs on the host itself. A container started with
+  the host's network would still reach it; none of the compose files in
+  this repository does that, and those of Insight, Hyphen and dashmate are
+  not here.
+- **The Explorer hosts changed role in December 2026**, from the shared
+  `platform-explorer-host` to one each. The shared role still exists,
+  unused, as the way back (`explorer.tf` says when it goes).
+- **The Explorer image build's code is in its own bucket**
+  (`dash-platform-explorer-build-…`, versioned), which only Terraform
+  writes, and the build runs the exact version Terraform uploaded.
+
 - **The health check accepts any status from 200 to 499.** It shows whether
   Insight's port answers, not whether Insight works. Use
   `https://insight.dash.org/insight-api/sync` to see that.
-- **The load balancer can be deleted**: deletion protection is off.
+- **The load balancer has deletion protection** since December 2026.
 - The load balancer's addresses are Amazon's, not from the owned pool. No
   DNS record names them directly.
 - Port 80 forwards to Insight like port 443. It does not redirect to HTTPS.

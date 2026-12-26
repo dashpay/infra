@@ -12,14 +12,23 @@ locals {
   #   module then makes the certificate and the distribution only, and the
   #   output `dns_by_hand` lists the records to keep at Cloudflare.
   # deploys_from: the repository whose workflow publishes the site.
+  # deploys_on: the refs that workflow runs on when it publishes, read from
+  #   each repository's deploy.yml on 2026-12-26: a push to the named branch
+  #   (grovedb, dashmate, proposal), or a published release and a manual run
+  #   on master (dashpayio). A run on any other ref cannot take the deploy
+  #   role. That includes a manual run ("Run workflow"), which all four
+  #   have: it publishes only when it is run on the branch named here. For
+  #   proposal that is `release`, not the repository's default branch,
+  #   which is what the button offers first. If a repository changes the
+  #   branch it publishes from, change it here first.
   sites = {
-    grovedb   = { hostname = "www.grovedb.org", zone = "grovedb.org", deploys_from = "dcginfra/grovedb-site" }
-    dashmate  = { hostname = "www.dashmate.org", zone = "dashmate.org", deploys_from = "dcginfra/dashmate-site" }
-    dashpayio = { hostname = "dashpay.io", zone = "dashpay.io", deploys_from = "dashpay/data-contract-creator" }
-    proposal  = { hostname = "proposal.dash.org", zone = null, deploys_from = "dashpay/proposal-generator" }
+    grovedb   = { hostname = "www.grovedb.org", zone = "grovedb.org", deploys_from = "dcginfra/grovedb-site", deploys_on = ["refs/heads/main"] }
+    dashmate  = { hostname = "www.dashmate.org", zone = "dashmate.org", deploys_from = "dcginfra/dashmate-site", deploys_on = ["refs/heads/master"] }
+    dashpayio = { hostname = "dashpay.io", zone = "dashpay.io", deploys_from = "dashpay/data-contract-creator", deploys_on = ["refs/heads/master", "refs/tags/*"] }
+    proposal  = { hostname = "proposal.dash.org", zone = null, deploys_from = "dashpay/proposal-generator", deploys_on = ["refs/heads/release"] }
 
     # Two files, uploaded by hand. No repository deploys this site.
-    paper = { hostname = "paper.dash.org", zone = null, deploys_from = null }
+    paper = { hostname = "paper.dash.org", zone = null, deploys_from = null, deploys_on = [] }
   }
 
   # proposal.dash.org also answers OPTIONS, as its old distribution did.
@@ -59,6 +68,7 @@ module "site" {
   allowed_methods          = lookup(local.site_methods, each.key, ["GET", "HEAD"])
 
   deploy_repository        = each.value.deploys_from
+  deploy_refs              = each.value.deploys_on
   deploy_role_description  = lookup(local.site_deploy_role_descriptions, each.key, null)
   github_oidc_provider_arn = data.aws_iam_openid_connect_provider.github.arn
 

@@ -47,6 +47,11 @@ resource "aws_lambda_function" "openai_proxy" {
   # Seconds. The limit the function had in the dashevo account.
   timeout = 120
 
+  # At most two requests at a time. The URL is public: without a limit a
+  # caller can run as many copies as the account allows, each for two
+  # minutes. The site makes one request per visitor's click.
+  reserved_concurrent_executions = 2
+
   environment {
     variables = {
       SSM_OPENAI_AUTHORIZATION_PARAMETER = local.openai_key_parameter
@@ -65,7 +70,9 @@ resource "aws_lambda_function" "openai_proxy" {
 
 # Anyone may call the URL: it has no sign-in. CORS only tells browsers that
 # pages of dashpay.io alone may read the answer; it does not stop a caller
-# that is not a browser.
+# that is not a browser. What a caller can have done is limited in the
+# function itself (index.mjs: one model, a size limit) and by the
+# concurrency limit above.
 resource "aws_lambda_function_url" "openai_proxy" {
   function_name      = aws_lambda_function.openai_proxy.function_name
   authorization_type = "NONE"
@@ -86,18 +93,30 @@ resource "aws_lambda_permission" "openai_proxy_url" {
   function_url_auth_type = "NONE"
 }
 
-# As it was made, this one is not limited to calls that come through the
-# URL (`invoked_via_function_url`), so another AWS account can also invoke
-# the function through the Lambda API. The URL is public anyway.
+# Limited to calls that come through the URL. As it was made, until
+# December 2026, it was not (statement `public-url-invoke`), so any AWS
+# account could also invoke the function through the Lambda API, past the
+# URL's CORS and logging.
+#
+# A statement id of its own, made before the old one is removed: the
+# change replaces the permission, and with the same id the URL would
+# answer 403 from the moment the old statement went until the new one was
+# there, with the function's own update in between.
 resource "aws_lambda_permission" "openai_proxy_invoke" {
-  statement_id  = "public-url-invoke"
-  function_name = aws_lambda_function.openai_proxy.function_name
-  action        = "lambda:InvokeFunction"
-  principal     = "*"
+  statement_id             = "public-url-invoke-through-url"
+  function_name            = aws_lambda_function.openai_proxy.function_name
+  action                   = "lambda:InvokeFunction"
+  principal                = "*"
+  invoked_via_function_url = true
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
-# The function logs every request and every answer in full, and nothing
-# expires.
+# Until December 2026 the function logged every request and every answer in
+# full; it now logs sizes and results only. Nothing expires, so what was
+# logged before is still in the group.
 resource "aws_cloudwatch_log_group" "openai_proxy" {
   name = "/aws/lambda/${local.openai_proxy_name}"
 }

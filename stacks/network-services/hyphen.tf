@@ -55,6 +55,13 @@ resource "aws_iam_role_policy_attachment" "hyphen_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the hosts read every parameter in
+# Parameter Store (see the module).
+module "hyphen_no_parameter_reads" {
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.hyphen.name
+}
+
 resource "aws_iam_instance_profile" "hyphen" {
   name = "hyphen-host"
   role = aws_iam_role.hyphen.name
@@ -110,10 +117,12 @@ resource "aws_instance" "hyphen" {
   # the host afterwards (README, "Hyphen").
   user_data = file("${path.module}/files/hyphen-user-data.sh")
 
+  # A hop limit of 1 keeps the containers from reaching the role's
+  # credentials. The role holds nothing a container needs.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   root_block_device {

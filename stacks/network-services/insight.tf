@@ -8,6 +8,17 @@
 # by hand in the old dashevo account, copied here as an image on 2026-11-20
 # and adopted as it runs. Nothing below may replace or stop it as a side
 # effect: see the lifecycle blocks.
+#
+# Since 2026-12-11 there are two hosts, and the first does not serve.
+# Insight moved to Core 24 on a second host built beside it by hand:
+# `insight-mainnet-2` (`i-094a01e0015e08e2a`; m7a.2xlarge, the same zone,
+# security group and role; launched from the image below, with a 200 GB
+# data volume made from a snapshot of the first host's). The load balancer
+# sends to that host. It is aws_instance.insight_serving below, adopted as
+# it runs on 2026-12-26; it has no Elastic IP. The first host
+# (aws_instance.insight, `insight-mainnet`) is stopped and kept as it was,
+# with its disks and its address. Insight is to be replaced by Hyphen
+# (hyphen.tf).
 
 locals {
   insight_tags = {
@@ -97,6 +108,13 @@ resource "aws_iam_role_policy_attachment" "insight_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the host read every parameter in
+# Parameter Store (see the module).
+module "insight_no_parameter_reads" {
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.insight.name
+}
+
 resource "aws_iam_instance_profile" "insight" {
   name = "insight-ssm"
   role = aws_iam_role.insight.name
@@ -147,10 +165,13 @@ resource "aws_instance" "insight" {
   # directory on the root disk.
   user_data = file("${path.module}/files/insight-user-data.yaml")
 
+  # A hop limit of 1 keeps the containers (Core and Insight, the one thing
+  # on this host that the internet talks to) from reaching the role's
+  # credentials. Nothing in them uses AWS.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   # Tagged here, not with volume_tags: that argument would claim the data
@@ -184,14 +205,78 @@ resource "aws_instance" "insight" {
     # - ephemeral_block_device: a launch-time instruction. The running host
     #   was launched with the image's own /dev/sdf, which is the data volume
     #   adopted below;
-    # - instance_type: the host is given more memory by hand, or by the
-    #   infraclaw worker, when Core runs out of it (first on 2026-12-04,
-    #   m7a.2xlarge during a dust-spam attack on mainnet; the worker's
-    #   permission is in stacks/account/iam-users.tf). Changing the type
+    # - instance_type: the host is given more memory by hand when Core runs
+    #   out of it (first on 2026-12-04, m7a.2xlarge during a dust-spam
+    #   attack on mainnet). Changing the type
     #   means stopping the host, so an apply must never do that in passing
     #   to put the ordinary size back. Going back is done by hand, when the
     #   memory is no longer needed.
     ignore_changes = [ami, user_data, ephemeral_block_device, instance_type]
+  }
+}
+
+# --- The serving host -----------------------------------------------------
+
+# `insight-mainnet-2`, built by hand on 2026-12-11 beside the host above
+# and adopted here as it runs (imports.tf), so that it has an owner and the
+# two protections below. Terraform did not launch it and could not launch
+# it again: its data volume was made by hand from a snapshot of the first
+# host's and holds Core 24's migrated indexes, which exist nowhere else.
+#
+# What is not here: its data volume (200 GB on /dev/sdf, created with the
+# instance, so the provider reads it as part of the instance) and its
+# public address, an Amazon one that changes on a stop and start. Nothing
+# names that address: clients come through the load balancer.
+#
+# The data volume is still marked "delete on termination". Termination
+# protection below is what stands in front of that; the flag itself can
+# only be cleared with the API (README, "What an operator must know").
+resource "aws_instance" "insight_serving" {
+  ami = aws_ami.insight.id
+
+  # The size it has run at since it was built. Not held to it: see
+  # ignore_changes.
+  instance_type          = "m7a.2xlarge"
+  subnet_id              = data.aws_subnet.default[local.insight_zone].id
+  vpc_security_group_ids = [aws_security_group.insight.id]
+  iam_instance_profile   = aws_iam_instance_profile.insight.name
+
+  # Terminating this host deletes the only copy of the migrated chain data
+  # with it. It had no protection until it was adopted.
+  disable_api_termination = true
+
+  # A hop limit of 1 keeps the containers (Core and Insight, the one thing
+  # on this host that the internet talks to) from reaching the role's
+  # credentials. Nothing in them uses AWS.
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  # Its tags and nothing else: the disk's size, type and encryption are as
+  # the host was built (30 GB, gp3, encrypted) and are not Terraform's to
+  # change on a host that serves.
+  root_block_device {
+    tags = merge(local.insight_tags, { Name = "insight-mainnet-2" })
+  }
+
+  tags = merge(local.insight_tags, { Name = "insight-mainnet-2" })
+
+  lifecycle {
+    # This is the host that serves. Remove this line on purpose, never in
+    # passing.
+    prevent_destroy = true
+
+    # What cannot be said about a host that was built by hand:
+    # - ami, user_data: what it was launched with; neither can change on a
+    #   running host;
+    # - ebs_block_device: the data volume, which is the instance's own
+    #   (above);
+    # - instance_type: changing it means stopping the host. Done by hand
+    #   when the memory is needed or no longer needed, as for the first
+    #   host.
+    ignore_changes = [ami, user_data, user_data_base64, ebs_block_device, ephemeral_block_device, instance_type]
   }
 }
 
