@@ -1,9 +1,12 @@
-"""usage: snapshots.py create <label> | status <label> | delete <label>
-EBS snapshots of every root volume of a console devnet ($DRILL_NET). Pause the miner and flush every Core first: see ../README.md."""
+"""usage: snapshots.py create <label> | status <label> | delete <label> --yes <network>
+EBS snapshots of every root volume of a console devnet ($DRILL_NET). Pause the miner and flush every Core first: see ../README.md.
+delete removes what a rollback needs, so the command must name the devnet: --yes <network>, equal to $DRILL_NET and starting with devnet-."""
 import os, sys, time
 import boto3
 NET = os.environ.get("DRILL_NET") or sys.exit("set DRILL_NET to the devnet's name, for example devnet-drill")
 TAG = os.environ.get("DRILL_TAG", "dr")  # prefix of the tags this tool puts on its snapshots
+if len(sys.argv) < 3 or sys.argv[1] not in ("create", "status", "delete"):
+    sys.exit(__doc__)
 ec2 = boto3.Session(region_name=os.environ.get("AWS_REGION", "us-west-2")).client("ec2")
 cmd, label = sys.argv[1], sys.argv[2]
 flt = [{"Name": "tag:%s:label" % TAG, "Values": [label]}, {"Name": "tag:dashnet:network", "Values": [NET]}]
@@ -22,5 +25,9 @@ elif cmd == "status":
         t = {x["Key"]: x["Value"] for x in s["Tags"]}
         print(t[TAG + ":node"], s["SnapshotId"], s["State"], s["Progress"], s["StartTime"].strftime("%H:%M:%S"))
 elif cmd == "delete":
+    if not NET.startswith("devnet-"):
+        sys.exit("refusing: DRILL_NET is %s, and its name does not start with devnet-" % NET)
+    if sys.argv[3:] != ["--yes", NET]:
+        sys.exit("this deletes every snapshot %s of %s: end the command with --yes %s" % (label, NET, NET))
     for s in ec2.describe_snapshots(OwnerIds=["self"], Filters=flt)["Snapshots"]:
         ec2.delete_snapshot(SnapshotId=s["SnapshotId"]); print("deleted", s["SnapshotId"])

@@ -1,12 +1,17 @@
-"""usage: rollback-hosts.py <label> <node,node,...|all> [--go]
+"""usage: rollback-hosts.py <label> <node,node,...|all> [--go --yes <network>]
 Replace the root volume of the running instances of a console devnet ($DRILL_NET) with their snapshot <label>
-(EC2 replace-root-volume: same instance id and address, the instance reboots). Without --go it only lists."""
+(EC2 replace-root-volume: same instance id and address, the instance reboots). Without --go it only lists.
+--go discards what is on the disks now, so it must come with --yes <network>, equal to $DRILL_NET and starting with devnet-."""
 import os, sys, time
 import boto3
 NET = os.environ.get("DRILL_NET") or sys.exit("set DRILL_NET to the devnet's name, for example devnet-drill")
 TAG = os.environ.get("DRILL_TAG", "dr")  # prefix of the tags this tool puts on its snapshots
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
 ec2 = boto3.Session(region_name=os.environ.get("AWS_REGION", "us-west-2")).client("ec2")
-label, want, go = sys.argv[1], sys.argv[2], "--go" in sys.argv
+label, want, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+go = "--go" in rest
+yes = rest[rest.index("--yes") + 1] if "--yes" in rest[:-1] else None
 snaps = {}
 for s in ec2.describe_snapshots(OwnerIds=["self"], Filters=[{"Name": "tag:%s:label" % TAG, "Values": [label]}, {"Name": "tag:dashnet:network", "Values": [NET]}])["Snapshots"]:
     t = {x["Key"]: x["Value"] for x in s["Tags"]}
@@ -18,8 +23,14 @@ for n in nodes:
     print(time.strftime("%H:%M:%S", time.gmtime()), n, iid, snap, state, flush=True)
     if state != "completed":
         sys.exit("snapshot not completed")
+if not nodes:
+    sys.exit("no snapshot %s of %s" % (label, NET))
 if not go:
     sys.exit(0)
+if not NET.startswith("devnet-"):
+    sys.exit("refusing: DRILL_NET is %s, and its name does not start with devnet-" % NET)
+if yes != NET:
+    sys.exit("--go replaces the root volumes listed above, in %s: add --yes %s" % (NET, NET))
 # The console finds a devnet's volumes by tag when it deletes the devnet, and a replacement
 # volume starts with no tags: remember each root volume's tags and put them on its replacement.
 old_tags = {}
