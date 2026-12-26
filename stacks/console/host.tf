@@ -82,10 +82,13 @@ resource "aws_instance" "status" {
   # The only disk. Everything the console keeps on the host is on it, it is
   # deleted with the instance, and nothing takes a snapshot of it. It is not
   # encrypted, and that cannot be changed on a volume that exists.
+  # `encrypted` is left out on purpose: the account encrypts every new
+  # volume since December 2026 (stacks/account, iam-account.tf), so a host
+  # rebuilt from here gets an encrypted disk, and a line saying "false"
+  # would then ask for the host to be replaced.
   root_block_device {
     volume_type = "gp3"
     volume_size = 20
-    encrypted   = false
   }
 
   tags = { Name = "status-dashboard" }

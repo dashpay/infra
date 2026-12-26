@@ -16,8 +16,11 @@ locals {
   #   each repository's deploy.yml on 2026-12-26: a push to the named branch
   #   (grovedb, dashmate, proposal), or a published release and a manual run
   #   on master (dashpayio). A run on any other ref cannot take the deploy
-  #   role. If a repository changes the branch it publishes from, change it
-  #   here first.
+  #   role. That includes a manual run ("Run workflow"), which all four
+  #   have: it publishes only when it is run on the branch named here. For
+  #   proposal that is `release`, not the repository's default branch,
+  #   which is what the button offers first. If a repository changes the
+  #   branch it publishes from, change it here first.
   sites = {
     grovedb   = { hostname = "www.grovedb.org", zone = "grovedb.org", deploys_from = "dcginfra/grovedb-site", deploys_on = ["refs/heads/main"] }
     dashmate  = { hostname = "www.dashmate.org", zone = "dashmate.org", deploys_from = "dcginfra/dashmate-site", deploys_on = ["refs/heads/master"] }

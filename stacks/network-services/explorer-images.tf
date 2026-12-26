@@ -248,11 +248,38 @@ resource "aws_codebuild_project" "explorer_images" {
 
 # --- The hosts pull ---------------------------------------------------------
 
+# The shared role's own, unchanged and unused, for one step (explorer.tf
+# says why and when it goes).
 resource "aws_iam_role_policy" "explorer_pull" {
+  name = "pull-explorer-images"
+  role = aws_iam_role.explorer.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken"
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer",
+        ]
+        Resource = [for r in aws_ecr_repository.explorer : r.arn]
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "explorer_host_pull" {
   for_each = local.explorers
 
   name = "pull-explorer-images"
-  role = aws_iam_role.explorer[each.key].id
+  role = aws_iam_role.explorer_host[each.key].id
 
   policy = jsonencode({
     Version = "2012-10-17"

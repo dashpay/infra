@@ -94,14 +94,24 @@ resource "aws_lambda_permission" "openai_proxy_url" {
 }
 
 # Limited to calls that come through the URL. As it was made, until
-# December 2026, it was not, so any AWS account could also invoke the
-# function through the Lambda API, past the URL's CORS and logging.
+# December 2026, it was not (statement `public-url-invoke`), so any AWS
+# account could also invoke the function through the Lambda API, past the
+# URL's CORS and logging.
+#
+# A statement id of its own, made before the old one is removed: the
+# change replaces the permission, and with the same id the URL would
+# answer 403 from the moment the old statement went until the new one was
+# there, with the function's own update in between.
 resource "aws_lambda_permission" "openai_proxy_invoke" {
-  statement_id             = "public-url-invoke"
+  statement_id             = "public-url-invoke-through-url"
   function_name            = aws_lambda_function.openai_proxy.function_name
   action                   = "lambda:InvokeFunction"
   principal                = "*"
   invoked_via_function_url = true
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Until December 2026 the function logged every request and every answer in

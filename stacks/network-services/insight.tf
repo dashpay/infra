@@ -254,11 +254,11 @@ resource "aws_instance" "insight_serving" {
     http_put_response_hop_limit = 1
   }
 
+  # Its tags and nothing else: the disk's size, type and encryption are as
+  # the host was built (30 GB, gp3, encrypted) and are not Terraform's to
+  # change on a host that serves.
   root_block_device {
-    volume_type = "gp3"
-    volume_size = 30
-    encrypted   = true
-    tags        = merge(local.insight_tags, { Name = "insight-mainnet-2" })
+    tags = merge(local.insight_tags, { Name = "insight-mainnet-2" })
   }
 
   tags = merge(local.insight_tags, { Name = "insight-mainnet-2" })

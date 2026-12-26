@@ -76,9 +76,11 @@ resource "aws_iam_role_policy" "status_agent" {
       # also push a key to the hosts tagged `mainnet-support` and to
       # dn-mainnet-support-seed-1, which made every container on the status
       # host (see the note at the top of this file) a way on to mainnet
-      # hosts as `ubuntu`. The agent used that once, on 2026-09-28, to put
-      # its key on them, and its key has been there since. If the agent ever
-      # gets a new key, a person puts it on those three hosts.
+      # hosts as `ubuntu`. In the 90 days to 2026-12-26 the agent used that
+      # on one day, 2026-09-28, the first of those 90, and its key has been
+      # on those hosts since. A person puts the agent's key on such a host
+      # by hand when the agent gets a new key, or when one of those hosts is
+      # rebuilt or another is added.
       {
         Sid      = "InstanceConnect"
         Effect   = "Allow"

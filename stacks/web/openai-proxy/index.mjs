@@ -9,14 +9,15 @@ const openAIAPIKey = await ssmClient.send(getOpenAIParameterCommand);
 
 // The URL is public and the key is ours, so the function passes on only the
 // request the data-contract creator makes (src/services/openai.rs in
-// dashpay/data-contract-creator): one model, a list of messages, at most
-// 4096 tokens back. Anything else is answered here and never reaches
+// dashpay/data-contract-creator): one model, one message from the user, at
+// most 4096 tokens back. Anything else is answered here and never reaches
 // OpenAI. Without this anyone could run any model on the key, at any size.
 // If the site changes what it sends, change these with it.
 const MODELS = new Set(['gpt-4o']);
 const MAX_TOKENS = 4096;
-const MAX_BODY_BYTES = 256 * 1024;
-const ROLES = new Set(['system', 'user', 'assistant']);
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_MESSAGES = 1;
+const ROLES = new Set(['user']);
 
 function refuse(statusCode, error) {
     console.log(`Refused: ${statusCode} ${error}`);
@@ -40,10 +41,10 @@ function passOn(raw) {
     if (!MODELS.has(asked.model)) return { error: 'model not allowed' };
 
     const messages = asked.messages;
-    const fine = Array.isArray(messages) && messages.length > 0 && messages.length <= 32
+    const fine = Array.isArray(messages) && messages.length > 0 && messages.length <= MAX_MESSAGES
         && messages.every((m) => m !== null && typeof m === 'object'
             && ROLES.has(m.role) && typeof m.content === 'string');
-    if (!fine) return { error: 'messages must be a list of { role, content } with text content' };
+    if (!fine) return { error: 'messages must be one { role: "user", content } with text content' };
 
     const maxTokens = asked.max_tokens === undefined ? MAX_TOKENS : asked.max_tokens;
     if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_TOKENS) return { error: `max_tokens must be 1 to ${MAX_TOKENS}` };

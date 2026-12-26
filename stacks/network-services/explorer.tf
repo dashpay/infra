@@ -78,8 +78,9 @@ data "aws_caller_identity" "current" {}
 # --- Database dumps --------------------------------------------------------
 
 # Each host dumps its Explorer database every night and copies the dump
-# here, under its network's name. `transfer/` is scratch space for moving
-# images and dumps between hosts.
+# here, under its network's name. `transfer/<network>/` is where an image
+# or a file is handed to a host: the worker or an operator writes it, the
+# host only reads it.
 resource "aws_s3_bucket" "explorer_backups" {
   bucket = "dash-platform-explorer-backups-${data.aws_caller_identity.current.account_id}"
 
@@ -139,6 +140,71 @@ resource "aws_s3_bucket_lifecycle_configuration" "explorer_backups" {
   }
 }
 
+# --- The role both hosts shared, kept for one step -------------------------
+
+# Until December 2026 both hosts ran on this one role, which could read and
+# write the whole bucket. The bucket then also held the code of the image
+# build (explorer-images.tf), so code running on the testnet host, in one
+# of its public containers for instance, could have changed what the next
+# build made for mainnet, the files an operator fetches from transfer/ to
+# run as root, and the dump a rebuilt mainnet host restores.
+#
+# The hosts are on a role each now (below). This role, its profile and its
+# three policies are deliberately left exactly as they were, in this change
+# only: Terraform deletes what leaves the code before it updates what used
+# it, so taking them out in the same apply would have left both hosts,
+# which have no other way in than SSM, on a deleted role until the apply
+# reached them. They are also the way back: a host that does not come up on
+# its new role gets this profile again from outside. Remove all five in a
+# change of their own once both hosts show online in SSM and a night's dump
+# has arrived from each.
+resource "aws_iam_role" "explorer" {
+  name        = "platform-explorer-host"
+  description = "Platform Explorer hosts: SSM access and their database dumps"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = local.explorer_tags
+}
+
+resource "aws_iam_role_policy_attachment" "explorer_ssm" {
+  role       = aws_iam_role.explorer.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "explorer_backups" {
+  name = "database-dumps"
+  role = aws_iam_role.explorer.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = aws_s3_bucket.explorer_backups.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
+        Resource = "${aws_s3_bucket.explorer_backups.arn}/*"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "explorer" {
+  name = "platform-explorer-host"
+  role = aws_iam_role.explorer.name
+}
+
 # --- The hosts' roles ------------------------------------------------------
 
 # One role per host: SSM, and in the bucket only what is its own network's.
@@ -146,13 +212,11 @@ resource "aws_s3_bucket_lifecycle_configuration" "explorer_backups" {
 # reads what was handed to it under transfer/<network>/. It cannot write
 # under transfer/ and sees nothing of the other network.
 #
-# Until December 2026 both hosts shared one role that could read and write
-# the whole bucket, which then also held the code of the image build
-# (explorer-images.tf). Code running on the testnet host, in one of its
-# public containers for instance, could have changed what the next build
-# made for mainnet, the files an operator fetches from transfer/ to run as
-# root, and the dump a rebuilt mainnet host restores.
-resource "aws_iam_role" "explorer" {
+# What that changes for someone working on a host: `aws s3 ls` answers for
+# dumps/<network>/ and transfer/<network>/ (with the closing slash) and is
+# refused for the bucket's root, and asking for an object that is not there
+# is answered "403", not "404".
+resource "aws_iam_role" "explorer_host" {
   for_each = local.explorers
 
   name        = "platform-explorer-host-${each.key}"
@@ -170,27 +234,27 @@ resource "aws_iam_role" "explorer" {
   tags = merge(local.explorer_tags, { Network = each.key })
 }
 
-resource "aws_iam_role_policy_attachment" "explorer_ssm" {
+resource "aws_iam_role_policy_attachment" "explorer_host_ssm" {
   for_each = local.explorers
 
-  role       = aws_iam_role.explorer[each.key].name
+  role       = aws_iam_role.explorer_host[each.key].name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 # The managed policy above would also let the hosts read every parameter in
 # Parameter Store (see the module).
-module "explorer_no_parameter_reads" {
+module "explorer_host_no_parameter_reads" {
   for_each = local.explorers
 
   source = "../../modules/no-parameter-reads"
-  role   = aws_iam_role.explorer[each.key].name
+  role   = aws_iam_role.explorer_host[each.key].name
 }
 
-resource "aws_iam_role_policy" "explorer_backups" {
+resource "aws_iam_role_policy" "explorer_host_bucket" {
   for_each = local.explorers
 
   name = "database-dumps"
-  role = aws_iam_role.explorer[each.key].id
+  role = aws_iam_role.explorer_host[each.key].id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -220,11 +284,20 @@ resource "aws_iam_role_policy" "explorer_backups" {
   })
 }
 
-resource "aws_iam_instance_profile" "explorer" {
+# The profile waits for everything the role needs: a host must never be
+# moved on to a role that cannot yet answer SSM, which is its only way in.
+resource "aws_iam_instance_profile" "explorer_host" {
   for_each = local.explorers
 
   name = "platform-explorer-host-${each.key}"
-  role = aws_iam_role.explorer[each.key].name
+  role = aws_iam_role.explorer_host[each.key].name
+
+  depends_on = [
+    aws_iam_role_policy_attachment.explorer_host_ssm,
+    aws_iam_role_policy.explorer_host_bucket,
+    aws_iam_role_policy.explorer_host_pull,
+    module.explorer_host_no_parameter_reads,
+  ]
 }
 
 resource "aws_security_group" "explorer" {
@@ -318,7 +391,7 @@ resource "aws_instance" "explorer" {
   instance_type          = each.value.instance_type
   subnet_id              = data.aws_subnet.default[each.value.zone].id
   vpc_security_group_ids = [aws_security_group.explorer.id]
-  iam_instance_profile   = aws_iam_instance_profile.explorer[each.key].name
+  iam_instance_profile   = aws_iam_instance_profile.explorer_host[each.key].name
 
   # One IPv6 address: AWS's choice until it is written into
   # `local.explorers`, that one from then on (see there).

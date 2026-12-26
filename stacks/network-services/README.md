@@ -449,9 +449,15 @@ Cloudflare.
     --block-device-mappings '[{"DeviceName":"/dev/sdf","Ebs":{"DeleteOnTermination":false}}]'
   ```
 
-- **No container on a host here reaches its role**: the metadata hop limit
-  is 1 on every host of this stack since December 2026. What uses a role
-  runs on the host itself.
+- **A container on Docker's own network does not reach its host's role**:
+  the metadata hop limit is 1 on every host of this stack since December
+  2026. What uses a role runs on the host itself. A container started with
+  the host's network would still reach it; none of the compose files in
+  this repository does that, and those of Insight, Hyphen and dashmate are
+  not here.
+- **The Explorer hosts changed role in December 2026**, from the shared
+  `platform-explorer-host` to one each. The shared role still exists,
+  unused, as the way back (`explorer.tf` says when it goes).
 - **The Explorer image build's code is in its own bucket**
   (`dash-platform-explorer-build-…`, versioned), which only Terraform
   writes, and the build runs the exact version Terraform uploaded.
