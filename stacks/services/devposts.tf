@@ -290,6 +290,14 @@ resource "aws_iam_role_policy_attachment" "devposts_host_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the host read every parameter in
+# Parameter Store (see the module). The host writes its first credentials
+# there (above) and never reads one.
+module "devposts_host_no_parameter_reads" {
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.devposts_host.name
+}
+
 resource "aws_iam_instance_profile" "devposts_host" {
   name = "${local.devposts.name}-host"
   role = aws_iam_role.devposts_host.name

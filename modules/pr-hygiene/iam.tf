@@ -73,6 +73,13 @@ resource "aws_iam_role_policy_attachment" "host_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the host read every parameter in
+# Parameter Store (see the module).
+module "host_no_parameter_reads" {
+  source = "../no-parameter-reads"
+  role   = aws_iam_role.host.name
+}
+
 resource "aws_iam_instance_profile" "host" {
   name = "${var.name}-host"
   role = aws_iam_role.host.name
