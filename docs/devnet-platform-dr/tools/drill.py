@@ -317,8 +317,9 @@ def quoted(paths):
 
 def pull(key, h, label):
     """Fetch one node's archive and manifest into archives/. The archive holds the node's keys, so
-    it is removed from the node whether or not the copy worked: after a failed pull, back that node
-    up again."""
+    it is removed from the node as soon as the copy here is known to be whole. After a failed pull
+    it stays where it is, readable by root only, so that the pull can be run again: a backup taken
+    later would be of another moment than the rest of the fleet's."""
     remote = "/var/tmp/dr/" + label
     local = os.path.join(ARCHIVES, "%s.%s" % (label, h["name"]))
     exts = (".tar.gz", ".manifest")
@@ -339,15 +340,13 @@ def pull(key, h, label):
             os.replace(local + ext + ".part", local + ext)
         return 0, "pulled %d bytes sha256 %s" % (os.path.getsize(local + ".tar.gz"), digest[:16]), ""
 
-    try:
-        rc, out, err = copy()
-    finally:
-        gone, _, rm_err = ssh(key, h, "sudo rm -f " + quoted(remote + ext for ext in exts + (".tar.err",)))
+    rc, out, err = copy()
+    if rc:
+        return rc, out, err + "; %s.* is still on the node, root-only: pull again" % remote
+    gone, _, rm_err = ssh(key, h, "sudo rm -f " + quoted(remote + ext for ext in exts + (".tar.err",)))
     if gone:
-        err = (err + "; " if err else "") + "could not remove %s.* on the node: %s" % (remote, rm_err.strip()[-300:])
-    elif rc:
-        err += "; %s.* is removed on the node: back this node up again" % remote
-    return rc or gone, out, err
+        return gone, out, "pulled, but could not remove %s.* on the node: %s" % (remote, rm_err.strip()[-300:])
+    return 0, out, ""
 
 
 def push(key, h, label):

@@ -76,8 +76,9 @@ python3 tools/drill.py watch 1     # one line: heights, app hashes, restarts, Co
 
 Archives hold node keys and operator keys. Keep `archives/` mode 700 and
 delete it when the devnet is deleted. On a node an archive is readable by
-root only, and `drill.py pull` removes it from the node whether the copy
-worked or not: after a failed pull, back that node up again.
+root only, and `drill.py pull` removes it from the node once the copy on
+the controller matches its checksum. After a failed pull it is still on
+the node: run the pull again.
 
 A label may hold only letters, digits, `.`, `_` and `-`.
 
