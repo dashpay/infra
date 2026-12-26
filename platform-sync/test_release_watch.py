@@ -53,6 +53,16 @@ class Pure(unittest.TestCase):
         tags = ["v5.1.0-dev.2", "v5.1.0-dev.10", "v5.1.0-rc.1", "v5.1.0", "v5.1.1-dev.1"]
         self.assertEqual(sorted(tags, key=rw.version_key), tags)
         self.assertIsNone(rw.version_key("latest"))
+        for tag in ("v5.1.0\n", "v5.1.0-rc.1\n", "\nv5.1.0"):  # "$" alone would take the first two
+            self.assertIsNone(rw.version_key(tag), repr(tag))
+
+    def test_the_images_it_asks_for_are_the_ones_a_request_may_name(self):
+        self.assertIn(rw.DEFAULTS["image"], ps.IMAGE_REPOSITORIES["image"])
+        self.assertIn(ps.DEFAULTS["auto"]["image"], ps.IMAGE_REPOSITORIES["image"])
+        self.assertIn(rw.DEFAULTS["tenderdash"]["image"], ps.IMAGE_REPOSITORIES["tenderdash_image"])
+        shipped = rw.TENDERDASH_RE.search("image: 'dashpay/tenderdash:2.0.0-dev.3',").group(1)
+        self.assertEqual(ps.validate_request({"id": "x", "network": "testnet", "tenderdash_image": shipped},
+                                             "testnet")["tenderdash_image"], shipped)
 
     def test_superseded_only_by_a_newer_release_of_the_same_line(self):
         others = ["v5.1.0-dev.3", "v5.1.0-rc.1", "v5.1.0-rc.2", "v5.2.0-dev.1", "v5.0.4"]

@@ -17,12 +17,17 @@ services:
     logging: *sync-logging
     cpus: 4
     mem_limit: 10g
+  # The image of the next two services is named by a request. Whatever runs in them cannot
+  # gain privileges through a setuid binary or file capabilities. Their capabilities are
+  # still Docker's defaults: dashmate's compose files, which say what the services need,
+  # are not in this repository, so dropping any could not be shown to be safe from here.
   drive_abci:
     ports: !override []
     logging: *sync-logging
     cpus: 6
     # The limits of these two include their state: tmpfs pages are charged to the writer.
     mem_limit: 20g
+    security_opt: ["no-new-privileges:true"]
   drive_tenderdash:
     ports: !override
       - 127.0.0.1:${SYNC_TD_RPC_HOSTPORT:?err}:${PLATFORM_DRIVE_TENDERDASH_RPC_PORT:?err}
@@ -30,6 +35,7 @@ services:
     logging: *sync-logging
     cpus: 4
     mem_limit: 20g
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   core_data:

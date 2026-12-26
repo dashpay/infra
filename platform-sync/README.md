@@ -56,7 +56,8 @@ The per-commit images that Platform CI builds are **not** usable: they are
 dev-profile builds that write SDK test data into the genesis state
 (`SDK_TEST_DATA=true`), so their state never matches a real network. A true
 per-commit nightly needs Platform CI to publish a release-profile Drive image
-without test data; pass such an image as `image` once it exists.
+without test data. Once it exists, add its repository to `IMAGE_REPOSITORIES`
+and pass the image as `image`.
 
 ## Releases: replayed without being asked
 
@@ -317,8 +318,12 @@ journalctl -u platform-sync-release-watch -n 50
 sudo systemctl disable --now platform-sync-release-watch.timer   # switch it off
 ```
 
-Accepted images are `dashpay/drive:<tag>`, `dashpay/drive@sha256:…`
-and anything under `ghcr.io/dashpay/`; everything else is refused.
+A request may name `dashpay/drive:<tag>` or `dashpay/drive@sha256:…` as the
+Drive image and `dashpay/tenderdash:<tag>` or `dashpay/tenderdash@sha256:…`
+as the Tenderdash image, both on Docker Hub. Everything else is refused: the
+repositories are listed to the letter in `IMAGE_REPOSITORIES`
+(`platform_sync.py`), and an image from anywhere else needs its repository
+added there first.
 
 Settings are the `DEFAULTS` at the top of `platform_sync.py`; put overrides
 in `/etc/platform-sync/config.json` (same shape) and restart the daemon.
@@ -348,11 +353,15 @@ at that moment is lost.
 
 Root is not taken at its word either. `platform_sync.py` reads a request with
 `O_NOFOLLOW`, takes only a small regular JSON file written by the user it runs
-as, and checks the network and the image reference against a fixed pattern
+as, and checks the network and the image references against a fixed list
 before Docker sees them (`test_platform_sync.py`). The worst a request can do
-is start a replay of an image published by `dashpay`. Whoever writes a request
-creates the temporary file exclusively under a random name and never follows a
-link there.
+is start a replay of an image from `dashpay/drive` with one from
+`dashpay/tenderdash`. Those two containers run with `no-new-privileges`
+(`compose.override.yml`); their capabilities are Docker's defaults, because
+dashmate's compose files are not in this repository and what the services
+need could not be shown from here. Whoever writes a request creates the
+temporary file exclusively under a random name and never follows a link
+there.
 
 Until 2026-12-26 a GitHub Actions runner in a container on this host could
 write requests too, for a scheduled workflow in this repository. It was

@@ -106,7 +106,7 @@ def feed_tags(xml):
 
 def version_key(tag):
     """Orders the releases of one line. None for a tag that is not a version."""
-    m = VERSION_RE.match(tag or "")
+    m = VERSION_RE.fullmatch(tag or "")  # fullmatch: a tag with a trailing newline is not a version
     if not m:
         return None
     major, minor, patch, label, n = m.groups()
@@ -694,7 +694,7 @@ def main(argv=None):
             sys.exit(f"{args.tag} is already followed")
         given = dict(x.split("=", 1) for x in args.request)
         for network, rid in given.items():
-            if network not in w.c["networks"] or not ps.ID_RE.match(rid):
+            if network not in w.c["networks"] or not ps.ID_RE.fullmatch(rid):
                 sys.exit(f"bad --request {network}={rid}")
         rel = (w.track_tenderdash if td else w.track)(args.tag, announce=not args.quiet and not given)
         if args.tag not in w.state[known]:

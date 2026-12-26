@@ -35,20 +35,33 @@ class ValidateRequest(unittest.TestCase):
                                      "image": "auto", "tenderdash_image": None})
 
     def test_allowed_images(self):
-        for image in ("dashpay/drive:5.1.0-dev.2", "dashpay/drive@sha256:" + "0" * 64,
-                      f"ghcr.io/dashpay/platform/nightly/drive:sha-{SHA}"):
+        for image in ("dashpay/drive:5.1.0-dev.2", "dashpay/drive:sha-" + SHA, "dashpay/drive@sha256:" + "0" * 64):
             self.assertEqual(self.ok(image=image)["image"], image)
-        self.assertEqual(self.ok(tenderdash_image="dashpay/tenderdash:2.0.0-dev.3")["tenderdash_image"],
-                         "dashpay/tenderdash:2.0.0-dev.3")
+        for image in ("dashpay/tenderdash:2.0.0-dev.3", "dashpay/tenderdash@sha256:" + "0" * 64):
+            self.assertEqual(self.ok(tenderdash_image=image)["tenderdash_image"], image)
 
     def test_refused_images(self):
         for image in ("evil/drive:1", "docker.io/evil/drive:1", "dashpay/drive", "dashpay/drive:1 --privileged",
                       "dashpay/drive:$(id)", "ghcr.io/other/drive:1", "dashpay/dashd:24", "-v/:/host",
-                      "dashpay/tenderdash:1.8", "123456789012.dkr.ecr.eu-west-1.amazonaws.com/drive:x", 7, ["x"]):
+                      "dashpay/tenderdash:1.8", "123456789012.dkr.ecr.eu-west-1.amazonaws.com/drive:x", 7, ["x"],
+                      "dashpay/drive:", "dashpay/drive@sha256:" + "0" * 63, " dashpay/drive:1"):
             with self.assertRaises(ValueError, msg=repr(image)):
                 self.ok(image=image)
         with self.assertRaises(ValueError):
             self.ok(tenderdash_image="dashpay/drive:5")
+
+    def test_only_the_listed_repositories_are_allowed(self):
+        # Not "anything dashpay publishes": the repository is one of the list, to the letter.
+        self.assertEqual(ps.IMAGE_REPOSITORIES, {"image": ("dashpay/drive",), "tenderdash_image": ("dashpay/tenderdash",)})
+        for image in (f"ghcr.io/dashpay/platform/nightly/drive:sha-{SHA}", "ghcr.io/dashpay/drive:1",
+                      "ghcr.io/dashpay/anything/at/all:1", "docker.io/dashpay/drive:1", "dashpay/drive-debug:1",
+                      "dashpay/drivex:1", "dashpay/drive/x:1", "dashpay/dapi:1", "DASHPAY/drive:1"):
+            with self.assertRaises(ValueError, msg=repr(image)):
+                self.ok(image=image)
+        for image in ("ghcr.io/dashpay/tenderdash:1", "dashpay/tenderdash-debug:1", "dashpay/tenderdashx:1",
+                      "dashpay/drive:1", "dashpay/drive-tenderdash:1"):
+            with self.assertRaises(ValueError, msg=repr(image)):
+                self.ok(tenderdash_image=image)
 
     def test_refused_envelopes(self):
         for req in ("x", None, {"id": "../x", "network": "testnet"}, {"id": "", "network": "testnet"},
@@ -56,6 +69,18 @@ class ValidateRequest(unittest.TestCase):
                     {"id": "ok"}, {"id": 5, "network": "testnet"}):
             with self.assertRaises(ValueError, msg=repr(req)):
                 ps.validate_request(req, "testnet")
+
+    def test_a_trailing_newline_is_not_let_through(self):
+        # "$" matches before a final newline; fullmatch does not.
+        for rid in ("abc\n", "abc\r\n", "\nabc", "abc\n\n"):
+            with self.assertRaises(ValueError, msg=repr(rid)):
+                ps.validate_request({"id": rid, "network": "testnet"}, "testnet")
+        for image in ("dashpay/drive:5.1.0\n", "dashpay/drive@sha256:" + "0" * 64 + "\n"):
+            with self.assertRaises(ValueError, msg=repr(image)):
+                self.ok(image=image)
+        with self.assertRaises(ValueError):
+            self.ok(tenderdash_image="dashpay/tenderdash:2.0.0\n")
+        self.assertEqual(self.ok(image="dashpay/drive:5.1.0")["image"], "dashpay/drive:5.1.0")
 
     def test_force_must_be_true(self):
         self.assertTrue(self.ok(force=True)["force"])
@@ -181,6 +206,15 @@ class Spool(unittest.TestCase):
         self.assertEqual(os.listdir(self.spool), [])
         self.put("x.json", {"id": "x", "network": "testnet"})
         self.assertEqual(self.s.next_request()["id"], "x")
+
+    def test_a_refused_request_gets_a_result_only_under_a_clean_id(self):
+        self.put("a.json", {"id": "abc\n", "network": "testnet"})
+        self.put("b.json", {"id": "b", "network": "testnet", "image": "ghcr.io/dashpay/platform/drive:1"})
+        self.assertIsNone(self.s.next_request())
+        self.assertEqual(os.listdir(self.spool), [])
+        results = os.path.join(self.root, "spool", "status", "results")
+        self.assertEqual(os.listdir(results), ["b.json"])
+        self.assertEqual(ps.read_json(os.path.join(results, "b.json"))["result"], "refused")
 
 
 if __name__ == "__main__":

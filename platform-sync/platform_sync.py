@@ -71,10 +71,14 @@ DEFAULTS = {
 }
 
 # What a request may ask for. Anything else is refused before Docker sees it.
+# Both patterns are used with fullmatch: "$" alone would let a trailing newline through.
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-IMAGE_RE = re.compile(
-    r"^(?:dashpay/(?:drive|tenderdash)|ghcr\.io/dashpay/[a-z0-9._/-]{1,80})"
-    r"(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127}|@sha256:[0-9a-f]{64})$")
+# The image repositories a request may name, exactly: the Drive and the Tenderdash image
+# that releases publish on Docker Hub. "auto", the release watcher and the README use these
+# and no others. An image from anywhere else needs its repository added here first.
+IMAGE_REPOSITORIES = {"image": ("dashpay/drive",), "tenderdash_image": ("dashpay/tenderdash",)}
+# What follows the repository: a tag or a digest.
+IMAGE_REF_RE = re.compile(r"^(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127}|@sha256:[0-9a-f]{64})$")
 FATAL_LOG = [
     (re.compile(r"wrong Block\.Header\.AppHash"), "AppHash mismatch"),
     (re.compile(r"CONSENSUS FAILURE"), "Tenderdash consensus failure"),
@@ -181,7 +185,7 @@ def validate_request(req, network):
     if not isinstance(req, dict):
         raise ValueError("request is not an object")
     rid = req.get("id")
-    if not isinstance(rid, str) or not ID_RE.match(rid):
+    if not isinstance(rid, str) or not ID_RE.fullmatch(rid):
         raise ValueError("bad id")
     if req.get("network") != network:
         raise ValueError("wrong network")
@@ -191,10 +195,9 @@ def validate_request(req, network):
         if v in (None, "", "auto"):
             out[key] = "auto" if key == "image" else None
             continue
-        if not isinstance(v, str) or not IMAGE_RE.match(v):
+        if not isinstance(v, str) or not any(v.startswith(repo) and IMAGE_REF_RE.fullmatch(v[len(repo):])
+                                             for repo in IMAGE_REPOSITORIES[key]):
             raise ValueError(f"{key} is not an allowed image reference")
-        if (key == "tenderdash_image") != ("tenderdash" in v.split("/")[-1].split(":")[0].split("@")[0]):
-            raise ValueError(f"{key} names the wrong repository")
         out[key] = v
     return out
 
@@ -578,7 +581,7 @@ class Sync:
             except ValueError as e:
                 log("refusing request", repr(name)[:80], e)
                 self._unlink(path)
-                if isinstance(raw.get("id"), str) and ID_RE.match(raw["id"]):
+                if isinstance(raw.get("id"), str) and ID_RE.fullmatch(raw["id"]):
                     self.write_result({"id": raw["id"], "network": self.net, "result": "refused", "reason": str(e),
                                        "finishedAt": iso()})
                 continue
