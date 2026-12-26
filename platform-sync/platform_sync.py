@@ -550,6 +550,26 @@ class Sync:
         self.state["pulled"] = keep
 
     # ---- a run ----------------------------------------------------------
+    @staticmethod
+    def read_request(path):
+        """What one entry of the spool holds. Raises for anything but a small regular file
+        of JSON that this daemon's user wrote.
+
+        The descriptor is closed here whatever happens. os.fdopen would not do that: it
+        refuses a directory and leaves the descriptor open, one more on every tick."""
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+                raise ValueError("not a small regular file")
+            # The spool is root's alone. A file somebody else got in there (a host
+            # still in the layout that had the GitHub runner) is not a request.
+            if st.st_uid != os.geteuid():
+                raise ValueError("not written by the user this daemon runs as")
+            return json.loads(os.read(fd, 4097))
+        finally:
+            os.close(fd)
+
     def next_request(self):
         try:
             names = sorted(os.listdir(self.requests))
@@ -560,29 +580,22 @@ class Sync:
             if not name.endswith(".json"):
                 continue
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as f:
-                    st = os.fstat(f.fileno())
-                    if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
-                        raise ValueError("not a small regular file")
-                    # The spool is root's alone. A file somebody else got in there (a host
-                    # still in the layout that had the GitHub runner) is not a request.
-                    if st.st_uid != os.geteuid():
-                        raise ValueError("not written by the user this daemon runs as")
-                    raw = json.loads(f.read(4097))
-            except (OSError, ValueError) as e:
-                log("dropping unreadable request", repr(name)[:80], e)
-                self._unlink(path)
+                raw = self.read_request(path)
+            except Exception as e:  # any: JSON nested deeply enough raises RecursionError, not ValueError
+                log("dropping unreadable request", repr(name)[:80], repr(e)[:200])
+                self._remove(path)
                 continue
             if not isinstance(raw, dict) or raw.get("network") != self.net:
                 continue  # the other network's daemon takes it; junk ages out below
             try:
                 req = validate_request(raw, self.net)
-            except ValueError as e:
-                log("refusing request", repr(name)[:80], e)
+            except Exception as e:  # ValueError is what it raises; anything else must not wedge the spool either
+                log("refusing request", repr(name)[:80], repr(e)[:200])
                 self._unlink(path)
+                # The reason is published: a ValueError's text is ours, any other error's is not.
+                reason = str(e) if isinstance(e, ValueError) else "the request could not be checked"
                 if isinstance(raw.get("id"), str) and ID_RE.fullmatch(raw["id"]):
-                    self.write_result({"id": raw["id"], "network": self.net, "result": "refused", "reason": str(e),
+                    self.write_result({"id": raw["id"], "network": self.net, "result": "refused", "reason": reason,
                                        "finishedAt": iso()})
                 continue
             # The file is removed by start_run, after the claim is written to the state file.
@@ -591,20 +604,45 @@ class Sync:
         return None
 
     def sweep_spool(self):
-        """Requests nobody claimed and results older than a week."""
+        """Requests nobody claimed, results older than a week, and whatever else got in.
+
+        Only regular files belong in these two directories. Anything else goes at once: a
+        directory would stay for good and use up the spool's 64 files. A date further
+        ahead than the age allowed counts as old, or such a file would never go. An entry
+        that cannot be looked at does not end the sweep.
+        """
         for d, age in ((self.requests, 86400), (f"{self.status_dir}/results", 7 * 86400)):
             try:
-                for name in os.listdir(d):
-                    p = os.path.join(d, name)
-                    if time.time() - os.lstat(p).st_mtime > age:
-                        self._unlink(p)
+                names = os.listdir(d)
             except OSError:
-                pass
+                continue
+            for name in names:
+                p = os.path.join(d, name)
+                try:
+                    st = os.lstat(p)
+                    if not stat.S_ISREG(st.st_mode) or abs(time.time() - st.st_mtime) > age:
+                        self._remove(p)
+                except FileNotFoundError:
+                    pass  # taken or renamed since it was listed
+                except Exception as e:
+                    log("spool entry not swept:", repr(name)[:80], repr(e)[:200])
 
     @staticmethod
     def _unlink(path):
         try:
             os.unlink(path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _remove(path):
+        """Removes a spool entry whatever it is: a file, a link (never what it points at),
+        a directory with all that is in it."""
+        try:
+            if stat.S_ISDIR(os.lstat(path).st_mode):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.unlink(path)
         except OSError:
             pass
 

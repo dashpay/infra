@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -215,6 +216,108 @@ class Spool(unittest.TestCase):
         results = os.path.join(self.root, "spool", "status", "results")
         self.assertEqual(os.listdir(results), ["b.json"])
         self.assertEqual(ps.read_json(os.path.join(results, "b.json"))["result"], "refused")
+
+    # ---- the spool survives whatever is put in it -------------------------
+    def age(self, path, days):
+        t = time.time() - days * 86400
+        os.utime(path, (t, t), follow_symlinks=False)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc")
+    def test_a_directory_named_like_a_request_is_removed_and_no_descriptor_is_left_open(self):
+        for i in range(20):
+            os.makedirs(os.path.join(self.spool, f"d{i}.json", "sub"))
+        self.put("z.json", {"id": "z", "network": "testnet"})
+        before = len(os.listdir("/proc/self/fd"))
+        self.assertEqual(self.s.next_request()["id"], "z")   # the request behind them is still found
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertEqual(os.listdir(self.spool), ["z.json"])
+
+    def test_json_nested_too_deep_is_dropped_whatever_its_date(self):
+        deep = self.put("a.json", "[" * 4096)
+        self.age(deep, -3650)                                 # dated ten years ahead: age alone would never remove it
+        self.put("b.json", {"id": "b", "network": "testnet"})
+        self.assertEqual(self.s.next_request()["id"], "b")    # no RecursionError out of it
+        self.assertEqual(os.listdir(self.spool), ["b.json"])
+
+    def test_an_error_of_any_kind_costs_one_entry_not_the_tick(self):
+        self.put("a.json", {"id": "a", "network": "testnet"})
+        self.put("b.json", {"id": "b", "network": "testnet"})
+        real = ps.json.loads
+
+        def loads(raw, **kw):
+            if b'"a"' in (raw if isinstance(raw, bytes) else raw.encode()):
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(raw, **kw)
+        ps.json.loads = loads
+        try:
+            self.assertEqual(self.s.next_request()["id"], "b")
+        finally:
+            ps.json.loads = real
+        self.assertEqual(os.listdir(self.spool), ["b.json"])
+        # The same for the check of what a request asks for.
+        self.put("c.json", {"id": "c", "network": "testnet"})
+        real_validate, ps.validate_request = ps.validate_request, lambda req, net: 1 / 0
+        try:
+            self.assertIsNone(self.s.next_request())
+        finally:
+            ps.validate_request = real_validate
+        self.assertEqual(os.listdir(self.spool), [])
+        refused = ps.read_json(os.path.join(self.root, "spool", "status", "results", "c.json"))
+        self.assertEqual((refused["result"], refused["reason"]), ("refused", "the request could not be checked"))
+
+    def test_a_fifo_and_a_link_are_removed_without_reading_them(self):
+        os.mkfifo(os.path.join(self.spool, "fifo.json"))      # opening one for reading would block
+        victim = os.path.join(self.root, "victim.json")
+        with open(victim, "w") as f:
+            json.dump({"id": "v", "network": "testnet"}, f)
+        os.symlink(victim, os.path.join(self.spool, "link.json"))
+        self.assertIsNone(self.s.next_request())
+        self.assertEqual(os.listdir(self.spool), [])
+        self.assertTrue(os.path.exists(victim))
+
+    def test_the_sweep_removes_what_is_old_and_what_is_not_a_file(self):
+        for i in range(63):                                   # all but one of the spool's 64 files
+            os.makedirs(os.path.join(self.spool, f"dir{i}", "sub") if i % 2 else os.path.join(self.spool, f"dir{i}"))
+        os.mkfifo(os.path.join(self.spool, "fifo"))
+        victim = os.path.join(self.root, "victim")
+        os.mkdir(victim)
+        os.symlink(victim, os.path.join(self.spool, "link"))
+        self.age(self.put("old.json", "{}"), 2)
+        self.age(self.put("ahead.json", "{}"), -2)
+        self.age(self.put("ahead-a-little.json", "{}"), -0.5)
+        self.put("fresh.json", "{}")
+        self.put("fresh.json.0123456789abcdef.tmp", "{")      # a request that is being written
+        results = os.path.join(self.root, "spool", "status", "results")
+        for name, days in (("week.json", 8), ("yesterday.json", 1)):
+            with open(os.path.join(results, name), "w") as f:
+                f.write("{}")
+            self.age(os.path.join(results, name), days)
+        os.mkdir(os.path.join(results, "dir"))
+        self.s.sweep_spool()
+        self.assertEqual(sorted(os.listdir(self.spool)),
+                         ["ahead-a-little.json", "fresh.json", "fresh.json.0123456789abcdef.tmp"])
+        self.assertEqual(os.listdir(results), ["yesterday.json"])
+        self.assertTrue(os.path.isdir(victim))                # the link went, not what it pointed at
+
+    def test_the_sweep_goes_on_past_an_entry_it_cannot_look_at(self):
+        for name in ("a-bad", "b-gone", "c-old.json"):
+            self.age(self.put(name, "{}"), 2)
+        real = os.lstat
+
+        def lstat(path, *a, **kw):
+            if os.path.basename(str(path)) == "a-bad":
+                raise RuntimeError("not an OSError")
+            if os.path.basename(str(path)) == "b-gone":
+                raise FileNotFoundError(path)
+            return real(path, *a, **kw)
+        ps.os.lstat = lstat
+        try:
+            self.s.sweep_spool()
+        finally:
+            ps.os.lstat = real
+        self.assertEqual(sorted(os.listdir(self.spool)), ["a-bad", "b-gone"])
+        self.s.requests = os.path.join(self.root, "no-such-directory")
+        self.s.sweep_spool()                                  # a missing directory is not an error either
 
 
 if __name__ == "__main__":
