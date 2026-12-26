@@ -268,7 +268,7 @@ To grow the disk image: `truncate -s <new>G /srv/platform-sync.img`,
 
 ## Network data
 
-The host is on a satellite link, so the stacks are set up to move as
+The host's uplink is limited, so the stacks are set up to move as
 little as possible, and every run records what it moved (`bytes` in the
 result and in `following`):
 

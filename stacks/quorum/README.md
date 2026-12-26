@@ -210,10 +210,10 @@ migrated by 23.1.8 and cannot be opened by 22.
   which needs no SSH rule; that is how the infraclaw worker reaches it
   (`stacks/account/iam-users.tf`). Its SSH group
   (`mainnet-quorum-recovery-ssh-20261005`) has no ingress rule since
-  December 2026: the one it had named `153.67.85.166`, the address the
-  earlier agent's host had on 2026-10-05, which nobody here holds any more.
-  For SSH as `ubuntu` with latte's ed25519 key, add a rule for your own
-  address to that group by hand and remove it afterwards.
+  December 2026: the one it had was for a single address that nobody here
+  holds any more. For SSH as `ubuntu` with latte's ed25519 key, add a rule
+  to that group by hand and remove it afterwards. Do not write such a rule
+  into this repository: it would publish the address somebody works from.
   The bastion's and the recovery host's public addresses are not Elastic
   IPs and change on a stop and start. Nothing depends on the recovery
   host's public address: the load balancer reaches it by its private one.
@@ -226,11 +226,14 @@ migrated by 23.1.8 and cannot be opened by 22.
   distribution removes `/proofs`** unless the template has it by then.
 - **Disk.** The quorum servers write an unrotated log to an 8 GiB disk. It
   filled mainnet's on 2026-10-30.
-- **Not hardened, as found:** SSH to the bastion from anywhere (the private
-  hosts have no other way in, so it stays until they have one); testnet
-  Core's RPC port open to `10.0.0.0/8`; port 80 open on the load balancer's
-  security group with nothing listening; the load balancer answers anyone
-  directly, not only CloudFront (the faucet's name points at it).
+- **SSH to the bastion from anywhere is kept on purpose.** It offers
+  public-key login only (asked from outside on 2026-12-26). A rule for the
+  addresses people come from would have to follow them every time they
+  change, and would publish them here.
+- **Not hardened, as found:** testnet Core's RPC port open to `10.0.0.0/8`;
+  port 80 open on the load balancer's security group with nothing
+  listening; the load balancer answers anyone directly, not only CloudFront
+  (the faucet's name points at it).
 - **Hardened in December 2026:** every host answers metadata version 2
   requests only; the Core backends, the quorum servers and the recovery
   host have termination protection; the listener's TLS policy is
