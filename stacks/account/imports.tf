@@ -52,14 +52,14 @@ import {
 # Pinned to what existed at adoption (2026-11-20). Driven by local.users itself,
 # a user or attachment added later would get an import of something that does
 # not exist yet, and the plan would fail instead of creating it.
+#
+# `quantum`, `vivek` and `gitlab-runner` were adopted with it and deleted on
+# 2026-12-14. Their imports are gone with them: an import of something that
+# no longer exists fails the plan.
 locals {
-  adopted_users = ["daniel", "quantum", "vivek", "gitlab-runner"]
+  adopted_users = ["daniel"]
   adopted_user_policy_attachments = [
     "daniel/AdministratorAccess",
-    "quantum/AdministratorAccess",
-    "gitlab-runner/AdministratorAccess",
-    "gitlab-runner/AmazonEC2FullAccess",
-    "gitlab-runner/AmazonS3FullAccess",
   ]
 }
 
@@ -73,21 +73,6 @@ import {
   for_each = toset(local.adopted_user_policy_attachments)
   to       = aws_iam_user_policy_attachment.this[each.key]
   id       = "${split("/", each.key)[0]}/arn:aws:iam::aws:policy/${split("/", each.key)[1]}"
-}
-
-import {
-  to = aws_iam_user_policy.vivek_offboarding_deny
-  id = "vivek:OffboardingDenyAll20260908"
-}
-
-import {
-  to = aws_iam_user_policy.gitlab_runner_ecr_login
-  id = "gitlab-runner:ECR_login_policy"
-}
-
-import {
-  to = aws_iam_user_policy.gitlab_runner_s3_cache
-  id = "gitlab-runner:s3_cache_Access"
 }
 
 # --- group
