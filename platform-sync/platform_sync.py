@@ -519,7 +519,12 @@ class Sync:
         return out
 
     def pull(self, image):
-        """Pulls unless present. Returns (image id, labels, True if it was downloaded)."""
+        """Pulls unless present. Returns (image id, labels, True if it was downloaded).
+
+        What was downloaded is written down here, at once, so that it is removed again when
+        nothing uses it, whatever becomes of the request: a caller that noted it only after
+        its last pull left the first image behind when the second pull failed.
+        """
         def look():
             r = sh(["docker", "image", "inspect", image], check=False)
             return json.loads(r.stdout)[0] if r.returncode == 0 else None
@@ -530,7 +535,20 @@ class Sync:
         after = look()
         if after is None:
             raise RuntimeError(f"{image} is not present after pull")
-        return after["Id"], after["Config"].get("Labels") or {}, before is None or before["Id"] != after["Id"]
+        downloaded = before is None or before["Id"] != after["Id"]
+        if downloaded and after["Id"] not in self.state.setdefault("pulled", []):
+            self.state["pulled"].append(after["Id"])
+            try:
+                write_json(self.state_file, self.state)  # a daemon that dies now still knows of it
+            except OSError as e:
+                log("state not written after a pull; it is written with the next status:", e)
+        return after["Id"], after["Config"].get("Labels") or {}, downloaded
+
+    def cleanup_images(self):
+        try:
+            self.prune_images()
+        except Exception as e:
+            log("image cleanup failed:", e)
 
     def prune_images(self):
         used = set()
@@ -686,10 +704,12 @@ class Sync:
         return not self.state.get("stop_pending")
 
     def reject(self, run, result, reason):
-        """Ends a request before anything on the node was touched. The node stays as it is."""
+        """Ends a request before anything on the node was touched. The node stays as it is.
+        An image that was pulled for it and that no container uses is removed, as after a replay."""
         run.update(result=result, reason=reason, finishedAt=iso())
         log(f"run {run['id']}: {result} ({reason})")
         self.record(run)
+        self.cleanup_images()
 
     def finish(self, result, reason=None, detail=None):
         """Ends a replay that was started.
@@ -722,10 +742,7 @@ class Sync:
             self.state["following"] = {"since": run["finishedAt"], "bytes": {}}
             self.state["following_healthy"] = True
         self.record(run)
-        try:
-            self.prune_images()
-        except Exception as e:
-            log("image cleanup failed:", e)
+        self.cleanup_images()
 
     def save_evidence(self, run, detail=None):
         d = f"{self.root}/runs/{self.net}/{run['id']}"
@@ -784,13 +801,10 @@ class Sync:
                                    + "); try again or pass tenderdash_image")
             td_id = None
             if tenderdash:
-                td_id, _, td_downloaded = self.pull(tenderdash)
-                if td_downloaded and td_id not in self.state["pulled"]:
-                    self.state["pulled"].append(td_id)
+                td_id = self.pull(tenderdash)[0]
         except Exception as e:
+            # Whatever was pulled before this is on the list already, and reject() removes it.
             return self.reject(run, "failed", f"image: {str(e)[:300]}")
-        if downloaded and image_id not in self.state["pulled"]:
-            self.state["pulled"].append(image_id)
         run["image"] = {"ref": img["ref"], "id": image_id, "source": img["source"],
                         "revision": labels.get("org.opencontainers.image.revision"),
                         "version": labels.get("org.opencontainers.image.version") or img.get("tag"),

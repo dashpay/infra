@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,6 +26,49 @@ def make_sync(root, network="testnet", subnet="172.30.24.0/24"):
     with open(os.path.join(root, "state", f"{network}.sync.env"), "w") as f:
         f.write("SYNC_TD_RPC_HOSTPORT=36657\n")
     return ps.Sync(ps.merge(ps.DEFAULTS, {"root": root, "report": {"url": None}}), network)
+
+
+class Host:
+    """Docker as the daemon drives it through ps.sh: what is in the registry, what is on the
+    host, which containers there are. Every command is kept in `calls`."""
+
+    def __init__(self):
+        self.registry = {}    # reference -> image id: what a pull can get
+        self.images = {}      # reference -> image id: what is on the host
+        self.containers = {}  # container id -> image id
+        self.calls = []
+
+    def __call__(self, cmd, check=True, timeout=600, **kw):
+        self.calls.append(list(cmd))
+        code, out, err = self.run(list(cmd))
+        if check and code:
+            raise RuntimeError(f"{' '.join(cmd[:4])}… exited {code}: {err}")
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+    def run(self, cmd):
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            image_id = self.images.get(cmd[3]) or (cmd[3] if cmd[3] in self.images.values() else None)
+            if not image_id:
+                return 1, "", f"Error: No such image: {cmd[3]}"
+            return 0, json.dumps([{"Id": image_id, "Config": {"Labels": {}}}]), ""
+        if cmd[:2] == ["docker", "pull"]:
+            if cmd[-1] not in self.registry:
+                return 1, "", f"Error response from daemon: manifest for {cmd[-1]} not found"
+            self.images[cmd[-1]] = self.registry[cmd[-1]]
+            return 0, cmd[-1] + "\n", ""
+        if cmd[:3] == ["docker", "ps", "-a"]:
+            return 0, "".join(f"some/image {cid}\n" for cid in self.containers), ""
+        if cmd[:3] == ["docker", "inspect", "-f"]:
+            return 0, self.containers[cmd[-1]] + "\n", ""
+        if cmd[:2] == ["docker", "rmi"]:
+            self.images = {ref: i for ref, i in self.images.items() if i != cmd[-1]}
+            return 0, "", ""
+        if cmd[:2] == ["docker", "inspect"]:
+            return 1, "", "Error: No such object"   # no container of the stack exists
+        return 0, "", ""
+
+    def ran(self, *start):
+        return [c for c in self.calls if c[:len(start)] == list(start)]
 
 
 class ValidateRequest(unittest.TestCase):
@@ -318,6 +362,81 @@ class Spool(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.spool)), ["a-bad", "b-gone"])
         self.s.requests = os.path.join(self.root, "no-such-directory")
         self.s.sweep_spool()                                  # a missing directory is not an error either
+
+
+@unittest.skipUnless(POSIX, "POSIX only")
+class OnHost(unittest.TestCase):
+    """A daemon whose Docker is a Host, on a node that is ready for a replay."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.s = make_sync(self.dir.name)
+        self.host = Host()
+        self._sh, ps.sh = ps.sh, self.host
+        self.host.registry = {"dashpay/drive:1": "sha256:" + "d" * 64, "dashpay/tenderdash:1": "sha256:" + "e" * 64}
+        # What start_run wants before it looks at images: the filesystems mounted, room, Core synced.
+        self._ismount, ps.os.path.ismount = os.path.ismount, lambda path: True
+        self.s.disk = lambda: {"freeGiB": 100}
+        self.s.inspect = lambda service: {"status": "running", "image_id": None} if service == "core" else None
+        self.s.core_ready = lambda: (True, 1)
+
+    def tearDown(self):
+        ps.sh, ps.os.path.ismount = self._sh, self._ismount
+        self.dir.cleanup()
+
+    def ask(self, rid, image="dashpay/drive:1", tenderdash="dashpay/tenderdash:1"):
+        self.s.start_run(ps.validate_request({"id": rid, "network": "testnet", "image": image,
+                                              "tenderdash_image": tenderdash}, "testnet"))
+        return ps.read_json(os.path.join(self.dir.name, "spool", "status", "results", f"{rid}.json"))
+
+
+class Images(OnHost):
+    """What a request leaves behind in Docker."""
+
+    def test_an_image_is_written_down_as_soon_as_it_is_pulled(self):
+        image_id, _, downloaded = self.s.pull("dashpay/drive:1")
+        self.assertTrue(downloaded)
+        self.assertEqual(self.s.state["pulled"], [image_id])
+        self.assertEqual(ps.read_json(self.s.state_file)["pulled"], [image_id])   # on disk too, before anything else
+        self.assertEqual(self.s.pull("dashpay/drive:1"), (image_id, {}, False))
+        self.assertEqual(self.s.state["pulled"], [image_id])
+
+    def test_a_failed_second_pull_leaves_no_image_behind(self):
+        res = self.ask("r1", tenderdash="dashpay/tenderdash:absent")
+        self.assertEqual(res["result"], "failed")
+        self.assertIn("dashpay/tenderdash:absent", res["reason"])
+        self.assertEqual(len(self.host.ran("docker", "pull")), 2)
+        self.assertEqual(self.host.images, {})            # the Drive image that was pulled is gone again
+        self.assertEqual(self.s.state["pulled"], [])
+        self.assertEqual(self.s.state["phase"], "idle")   # and the node was not touched
+        self.assertEqual(self.host.ran("docker", "compose"), [])
+
+    def test_asking_again_and_again_does_not_pile_images_up(self):
+        for i in range(5):
+            self.host.registry[f"dashpay/drive:{i}"] = "sha256:" + str(i) * 64
+            self.ask(f"r{i}", image=f"dashpay/drive:{i}", tenderdash="dashpay/tenderdash:absent")
+        self.assertEqual(self.host.images, {})
+
+    def test_an_image_a_container_uses_is_kept_until_nothing_uses_it(self):
+        image_id = self.s.pull("dashpay/drive:1")[0]
+        self.host.containers["c1"] = image_id
+        self.s.reject({"id": "r2", "network": "testnet"}, "refused", "on hold: looking")
+        self.assertEqual((self.host.images, self.s.state["pulled"]), ({"dashpay/drive:1": image_id}, [image_id]))
+        del self.host.containers["c1"]
+        self.s.reject({"id": "r3", "network": "testnet"}, "refused", "on hold: looking")
+        self.assertEqual((self.host.images, self.s.state["pulled"]), ({}, []))
+
+    def test_an_image_that_was_on_the_host_before_is_not_removed(self):
+        self.host.images["dashpay/drive:1"] = self.host.registry["dashpay/drive:1"]
+        self.assertEqual(self.ask("r4", tenderdash="dashpay/tenderdash:absent")["result"], "failed")
+        self.assertEqual(self.host.images, {"dashpay/drive:1": self.host.registry["dashpay/drive:1"]})
+
+    def test_a_docker_that_does_not_answer_does_not_keep_the_result_back(self):
+        def gone(cmd, check=True, timeout=600, **kw):
+            raise RuntimeError("Cannot connect to the Docker daemon")
+        ps.sh = gone
+        self.s.reject({"id": "r5", "network": "testnet"}, "failed", "x")
+        self.assertEqual(self.s.state["last_request"]["id"], "r5")
 
 
 if __name__ == "__main__":

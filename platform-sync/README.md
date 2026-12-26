@@ -237,8 +237,11 @@ is rebuilt by every run, so nothing of value is at risk. What it costs:
 
 A run needs 15 GiB of disk free to start and is stopped below 5 GiB. Outside
 these filesystems the sync leaves only Docker images (a few hundred MB each;
-the daemon removes the ones it pulled once no container uses them) and
-container logs (capped at 200 MB per container).
+the daemon removes the ones it pulled once no container uses them, after a
+replay and after a request that ended before one started) and container logs
+(capped at 200 MB per container). The price of the second: when the Drive
+image arrives and the Tenderdash pull then fails, the Drive image is removed,
+and asking again downloads it again.
 
 To grow the disk image: `truncate -s <new>G /srv/platform-sync.img`,
 `losetup -c` on its loop device, `resize2fs` the device. Online, no restart.
