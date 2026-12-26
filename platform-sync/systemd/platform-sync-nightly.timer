@@ -1,0 +1,12 @@
+[Unit]
+Description=Every night at 00:30 UTC: ask for a from-genesis replay of the newest Drive release
+Documentation=https://github.com/dashpay/infra/tree/master/platform-sync
+
+# Not Persistent: a night the host was down at 00:30 is missed, not made up
+# for at boot, when Core is still catching up.
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

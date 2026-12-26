@@ -29,11 +29,16 @@ touching the others.
 Each stack has a `README.md` saying what it holds, what it does not, and how
 to rebuild it.
 
-[`docs/devnet-platform-dr/`](docs/devnet-platform-dr/) is not a stack and
-holds no Terraform. It is the runbook for Platform disaster recovery on a
-devnet, its tools, and the results of the exercise of 2026-11-20 and 21
-(#27). It operates devnets created by the status console, not anything in
-the stacks.
+Two directories are neither stacks nor Terraform:
+
+- [`platform-sync/`](platform-sync/README.md): the daemons, systemd units
+  and installer of the nightly from-genesis replay of Dash Platform. It runs
+  on a host of our own outside the account (`ubuntu-server-2`, #26). Nothing
+  here deploys it and no stack depends on it.
+- [`docs/devnet-platform-dr/`](docs/devnet-platform-dr/): the runbook for
+  Platform disaster recovery on a devnet, its tools, and the results of the
+  exercise of 2026-11-20 and 21 (#27). It operates devnets created by the
+  status console, not anything in the stacks.
 
 All state is in the bucket `dash-terraform-state-854439639386` (`us-east-1`,
 versioned), locked with a lock file beside each state object. The bucket
