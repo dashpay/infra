@@ -1,0 +1,314 @@
+diff --git a/packages/indexer/src/entities/identity.rs b/packages/indexer/src/entities/identity.rs
+index 4d9ae11c2..315c24cac 100644
+--- a/packages/indexer/src/entities/identity.rs
++++ b/packages/indexer/src/entities/identity.rs
+@@ -4,9 +4,7 @@ use base64::engine::general_purpose;
+ use base64::Engine;
+ use dashcore_rpc::json::DMNState;
+ use data_contracts::SystemDataContract;
+-use dpp::dashcore::Transaction;
+ use dpp::identifier::Identifier;
+-use dpp::identity::state_transition::AssetLockProved;
+ use dpp::platform_value::string_encoding::Encoding::{Base58, Base64, Hex};
+ use dpp::prelude::Revision;
+ use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
+@@ -70,20 +68,10 @@ impl Identity {
+     }
+ }
+ 
+-impl From<(IdentityCreateTransition, Transaction)> for Identity {
+-    fn from((state_transition, transaction): (IdentityCreateTransition, Transaction)) -> Self {
+-        let asset_lock = state_transition.asset_lock_proof().clone();
+-        let asset_lock_output_index = asset_lock.output_index();
+-
+-        let outpoint = transaction
+-            .output
+-            .iter()
+-            .nth(asset_lock_output_index as usize)
+-            .expect("Could not find outpoint by index. Try to set asset lock output index")
+-            .clone();
+-
+-        let credits = outpoint.value * 1000;
+-
++// The second value is the initial balance in credits, taken from the credit output of
++// the asset lock that funded the identity
++impl From<(IdentityCreateTransition, u64)> for Identity {
++    fn from((state_transition, credits): (IdentityCreateTransition, u64)) -> Self {
+         Identity {
+             identifier: state_transition.identity_id(),
+             owner: state_transition.owner_id(),
+diff --git a/packages/indexer/src/entities/platform_address_transition.rs b/packages/indexer/src/entities/platform_address_transition.rs
+index 833b56e38..0056def2b 100644
+--- a/packages/indexer/src/entities/platform_address_transition.rs
++++ b/packages/indexer/src/entities/platform_address_transition.rs
+@@ -1,5 +1,4 @@
+ use dpp::address_funds::PlatformAddress;
+-use dpp::balances::credits::CREDITS_PER_DUFF;
+ use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
+ use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+ use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
+@@ -139,16 +138,13 @@ impl PlatformAddressTransition {
+     pub fn from_address_funding_from_asset_lock(
+         transition: AddressFundingFromAssetLockTransition,
+         transition_hash: String,
+-        asset_lock_duffs: u64,
++        asset_lock_credits: u64,
+     ) -> Vec<PlatformAddressTransition> {
+         let transition_type: i32 = transition.state_transition_type() as _;
+ 
+         let inputs = transition.inputs();
+         let outputs = transition.outputs();
+ 
+-        // duffs to credits
+-        let asset_lock_credits = asset_lock_duffs * CREDITS_PER_DUFF;
+-
+         let inputs_amount: u64 = inputs.values().map(|(_, credits)| credits.clone()).sum();
+ 
+         let total_in = asset_lock_credits + inputs_amount;
+@@ -261,7 +257,7 @@ impl PlatformAddressTransition {
+     pub fn from_shield_from_asset_lock(
+         transition: ShieldFromAssetLockTransition,
+         transition_hash: String,
+-        asset_lock_duffs: u64,
++        asset_lock_credits: u64,
+         gas_used: u64,
+     ) -> Vec<PlatformAddressTransition> {
+         let transition_type: i32 = transition.state_transition_type() as _;
+@@ -270,9 +266,6 @@ impl PlatformAddressTransition {
+             // whatever the asset lock did not put into the shielded pool, minus the fee,
+             // lands on the surplus address. Without one it is burned into the fee pools
+             Some(addr) => {
+-                // duffs to credits
+-                let asset_lock_credits = asset_lock_duffs * CREDITS_PER_DUFF;
+-
+                 let amount = asset_lock_credits
+                     .saturating_sub(transition.value_balance())
+                     .saturating_sub(gas_used);
+diff --git a/packages/indexer/src/entities/transfer.rs b/packages/indexer/src/entities/transfer.rs
+index ba4464eb1..eda50f66e 100644
+--- a/packages/indexer/src/entities/transfer.rs
++++ b/packages/indexer/src/entities/transfer.rs
+@@ -1,5 +1,4 @@
+ use dpp::identifier::Identifier;
+-use dpp::identity::state_transition::AssetLockProved;
+ use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
+ use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+@@ -10,8 +9,6 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
+ use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+ use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
+ use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+-use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
+-use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+ use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+ use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+ use dpp::state_transition::{StateTransitionIdentityIdFromInputs, StateTransitionWitnessSigned};
+@@ -23,32 +20,6 @@ pub struct Transfer {
+     pub amount: u64,
+ }
+ 
+-impl From<IdentityTopUpTransition> for Transfer {
+-    fn from(state_transition: IdentityTopUpTransition) -> Self {
+-        let identifier = state_transition.identity_id().clone();
+-        let asset_lock = state_transition.asset_lock_proof().clone();
+-        let vout_index = asset_lock.output_index();
+-
+-        let tx = asset_lock.transaction().cloned();
+-
+-        // todo why assetlock transaction could not have tx?
+-        let amount = match tx {
+-            None => 0,
+-            Some(tx) => {
+-                let tx_out = tx.output.get(vout_index as usize).cloned().unwrap();
+-
+-                tx_out.value * 1000
+-            }
+-        };
+-
+-        return Transfer {
+-            sender: None,
+-            recipient: Some(identifier),
+-            amount,
+-        };
+-    }
+-}
+-
+ impl From<IdentityTopUpFromAddressesTransition> for Transfer {
+     fn from(state_transition: IdentityTopUpFromAddressesTransition) -> Self {
+         let identifier = state_transition.identity_id().clone();
+diff --git a/packages/indexer/src/processor/psql/handlers/handle_identity.rs b/packages/indexer/src/processor/psql/handlers/handle_identity.rs
+index 84e7d6e22..92996b9a9 100644
+--- a/packages/indexer/src/processor/psql/handlers/handle_identity.rs
++++ b/packages/indexer/src/processor/psql/handlers/handle_identity.rs
+@@ -17,6 +17,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCredit
+ use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
+ use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+ use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
++use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
+ use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+ use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+ use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+@@ -29,34 +30,26 @@ impl PSQLProcessor {
+         st_hash: String,
+         sql_transaction: &Transaction<'_>,
+     ) -> () {
+-        let asset_lock = state_transition.asset_lock_proof().clone();
+-
+-        let transaction = match asset_lock {
+-            AssetLockProof::Instant(instant_lock) => instant_lock.transaction,
+-            AssetLockProof::Chain(chain_lock) => {
+-                let tx_hash = chain_lock.out_point.txid.to_string();
+-
+-                let transaction_info = self
+-                    .dashcore_rpc
+-                    .get_raw_transaction_info(&Txid::from_hex(&tx_hash).unwrap(), None)
+-                    .unwrap();
+-
+-                if transaction_info.height.is_some()
+-                    && transaction_info.height.unwrap() as u32 > chain_lock.core_chain_locked_height
+-                {
+-                    panic!("Transaction {} was mined after chain lock", &tx_hash)
+-                }
+-
+-                let transaction = self
+-                    .dashcore_rpc
+-                    .get_raw_transaction(&Txid::from_hex(&tx_hash).unwrap(), None)
+-                    .unwrap();
+-
+-                transaction
++        let asset_lock = state_transition.asset_lock_proof();
++
++        if let AssetLockProof::Chain(chain_lock) = asset_lock {
++            let tx_hash = chain_lock.out_point.txid.to_string();
++
++            let transaction_info = self
++                .dashcore_rpc
++                .get_raw_transaction_info(&Txid::from_hex(&tx_hash).unwrap(), None)
++                .unwrap();
++
++            if transaction_info.height.is_some()
++                && transaction_info.height.unwrap() as u32 > chain_lock.core_chain_locked_height
++            {
++                panic!("Transaction {} was mined after chain lock", &tx_hash)
+             }
+-        };
++        }
++
++        let credits = self.get_asset_lock_credits(asset_lock);
+ 
+-        let identity = Identity::from((state_transition, transaction));
++        let identity = Identity::from((state_transition, credits));
+ 
+         let transfer = Transfer {
+             sender: None,
+@@ -94,7 +87,13 @@ impl PSQLProcessor {
+         st_hash: String,
+         sql_transaction: &Transaction<'_>,
+     ) -> () {
+-        let transfer = Transfer::from(state_transition);
++        let asset_lock_credits = self.get_asset_lock_credits(state_transition.asset_lock_proof());
++
++        let transfer = Transfer {
++            sender: None,
++            recipient: Some(state_transition.identity_id().clone()),
++            amount: asset_lock_credits,
++        };
+ 
+         self.dao
+             .create_transfer(transfer, st_hash.clone(), sql_transaction)
+diff --git a/packages/indexer/src/processor/psql/handlers/handle_st.rs b/packages/indexer/src/processor/psql/handlers/handle_st.rs
+index 19836c929..89d83abc9 100644
+--- a/packages/indexer/src/processor/psql/handlers/handle_st.rs
++++ b/packages/indexer/src/processor/psql/handlers/handle_st.rs
+@@ -6,6 +6,7 @@ use crate::processor::psql::PSQLProcessor;
+ use dashcore_rpc::dashcore::consensus::Decodable;
+ use dashcore_rpc::RpcApi;
+ use deadpool_postgres::Transaction;
++use dpp::balances::credits::CREDITS_PER_DUFF;
+ use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+ use dpp::identity::state_transition::AssetLockProved;
+ use dpp::prelude::AssetLockProof;
+@@ -331,14 +332,14 @@ impl PSQLProcessor {
+                 );
+             }
+             StateTransition::AddressFundingFromAssetLock(st) => {
+-                let asset_lock_amount =
+-                    self.get_asset_lock_amount(AssetLockProved::asset_lock_proof(&st));
++                let asset_lock_credits =
++                    self.get_asset_lock_credits(AssetLockProved::asset_lock_proof(&st));
+ 
+                 let address_transitions =
+                     PlatformAddressTransition::from_address_funding_from_asset_lock(
+                         st.clone(),
+                         st_hash.clone(),
+-                        asset_lock_amount,
++                        asset_lock_credits,
+                     );
+                 self.handle_platform_address_transitions(
+                     address_transitions.clone(),
+@@ -445,13 +446,13 @@ impl PSQLProcessor {
+ 
+                 println!("Processed ShieldFromAssetLock at block hash {}", block_hash);
+ 
+-                let asset_lock_amount =
+-                    self.get_asset_lock_amount(AssetLockProved::asset_lock_proof(&st));
++                let asset_lock_credits =
++                    self.get_asset_lock_credits(AssetLockProved::asset_lock_proof(&st));
+ 
+                 let address_transitions = PlatformAddressTransition::from_shield_from_asset_lock(
+                     st.clone(),
+                     st_hash.clone(),
+-                    asset_lock_amount,
++                    asset_lock_credits,
+                     gas_used,
+                 );
+                 self.handle_platform_address_transitions(
+@@ -682,17 +683,23 @@ impl PSQLProcessor {
+         }
+     }
+ 
+-    fn get_asset_lock_amount(&self, asset_lock_proof: &AssetLockProof) -> u64 {
+-        match asset_lock_proof {
++    // Credits that an asset lock proof gives to the state transition carrying it
++    pub(super) fn get_asset_lock_credits(&self, asset_lock_proof: &AssetLockProof) -> u64 {
++        let duffs = match asset_lock_proof {
+             AssetLockProof::Instant(i) => {
+-                i.transaction
++                let asset_lock_payload = i
++                    .transaction
+                     .special_transaction_payload
+                     .clone()
+                     .unwrap()
+                     .to_asset_lock_payload()
+-                    .expect("Cannot get asset lock payload for instant lock proof")
+-                    .credit_outputs[i.output_index as usize]
+-                    .value
++                    .expect("Cannot get asset lock payload for instant lock proof");
++
++                asset_lock_payload
++                        .credit_outputs
++                        .get(i.output_index as usize)
++                        .expect("Asset lock proof points at a credit output that does not exist")
++                        .value
+             }
+             AssetLockProof::Chain(c) => {
+                 let tx = self
+@@ -709,8 +716,14 @@ impl PSQLProcessor {
+                     AssetLockPayload::consensus_decode(&mut payload.as_slice())
+                         .expect("Cannot parse payload");
+ 
+-                asset_lock_payload.credit_outputs[c.out_point.vout as usize].value
++                asset_lock_payload
++                        .credit_outputs
++                        .get(c.out_point.vout as usize)
++                        .expect("Asset lock proof points at a credit output that does not exist")
++                        .value
+             }
+-        }
++        };
++
++        duffs * CREDITS_PER_DUFF
+     }
+-}
++}
+\ No newline at end of file
