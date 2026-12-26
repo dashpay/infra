@@ -33,8 +33,9 @@ write under its own prefix and invalidate its own distribution. The output
 
 **`media.dash.org`** (`media.tf`): the dash.org WordPress media library.
 Bucket `dash-media-854439639386-usw2` (versioned; 15,862 objects, 2.1 GB on
-2026-11-20), its distribution and certificate, and the IAM user
-`wordpress-media` that WordPress on wp2021 uploads as.
+2026-11-20), its distribution and certificate. WordPress on wp2021 uploaded
+to it as the IAM user `wordpress-media` until 2026-12-12; the user was
+deleted on 2026-12-14 and nothing can upload since (`media.tf` says why).
 
 **The OpenAI proxy** (`openai-proxy.tf`, source in `openai-proxy/`): the
 Lambda function `dashpay-openai-api-proxy` (Node.js 22), its role, public
@@ -54,7 +55,6 @@ and a certificate in front.
 | `grovedb.org` and `dashmate.org` without `www` | Records in the `dns` stack. They point at a host at DigitalOcean that redirects to `www` |
 | The GitHub Actions OIDC provider | The `account` stack. Looked up by URL |
 | The sites' content | The bucket. Published by the repositories above, not by Terraform |
-| The access key of `wordpress-media` | Only in the WordPress option `tantan_wordpress_s3` on wp2021. Never in Terraform, so it is not in the state |
 | The OpenAI key | SSM parameter `/grovedb-site/openai-key` (SecureString, `us-west-2`), made by hand. Terraform names it and never reads it |
 | The repositories' secrets and workflows | Each repository |
 | The `quorums.*.networks.dash.org` distributions | CloudFormation stacks (`quorums-cdn-*`). Not part of this stack |
@@ -71,7 +71,7 @@ the steps).
    `/grovedb-site/openai-key` in `us-west-2` whose value is the key alone.
    The key comes from the OpenAI account; there is no other copy of it.
 2. **Delete `imports.tf` and apply.** Terraform makes the buckets, the
-   origin access control, seven certificates, the roles, the user, the
+   origin access control, seven certificates, the roles, the
    function with its URL, and the Route 53 records that validate the three
    certificates there. **This first apply stops at the distributions**:
    CloudFront refuses a certificate that is not issued yet.
@@ -93,8 +93,9 @@ the steps).
      `paper.dash.org.html`). Copy them by hand into `paper/`. A copy is in
      the archive bucket of the `storage` stack, under
      `dash-dashevo-archive-854439639386-usw2/dashevo-infra/sites/paper/`.
-7. **WordPress.** Make an access key for `wordpress-media` by hand and put
-   it in the WP Offload Media settings on wp2021.
+7. **WordPress.** Nothing to do while WordPress has no way to upload
+   (`media.tf`). Once it has one again, its credentials go into the WP
+   Offload Media settings on wp2021.
 8. **The proxy has a new URL** (output `openai_proxy_url`). Write it into
    `src/services/openai.rs` in `dashpay/data-contract-creator` and deploy
    that site again.
@@ -115,9 +116,12 @@ rebuild has been tried.
 
 ## Operating notes
 
-- **To deploy a change to the proxy's code**, delete the `lifecycle` block
-  in `openai-proxy.tf` once (the comment there says why it exists), then
-  apply. Until then Terraform leaves the function's code alone.
+- **To deploy a change to the proxy's code**, change `openai-proxy/index.mjs`
+  and apply.
+- **The proxy passes on one kind of request only**: the model, the size and
+  the fields the data-contract creator sends (`index.mjs` names them), two
+  at a time at most. A change to what the site sends needs the same change
+  there, or the site's requests are answered with a 400.
 - **To add a site**, add a row to `local.sites`. With `zone = null`, make
   its two records at Cloudflare from the output `dns_by_hand`, in the order
   of steps 3 to 5 above.

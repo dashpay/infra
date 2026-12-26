@@ -158,16 +158,6 @@ import {
   id = "ER8LZKMATFQP1"
 }
 
-import {
-  to = aws_iam_user.wordpress_media
-  id = "wordpress-media"
-}
-
-import {
-  to = aws_iam_user_policy.wordpress_media
-  id = "wordpress-media:media-bucket"
-}
-
 # The OpenAI proxy. The parameter that holds the key is deliberately not
 # imported.
 

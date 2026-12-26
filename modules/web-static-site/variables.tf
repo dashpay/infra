@@ -44,6 +44,17 @@ variable "deploy_repository" {
   default     = null
 }
 
+variable "deploy_refs" {
+  description = "The git refs a workflow run must be on to publish the site, e.g. refs/heads/main. `refs/tags/*` for a site published by a release. Needed when deploy_repository is set."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for ref in var.deploy_refs : startswith(ref, "refs/heads/") && !strcontains(ref, "*") || ref == "refs/tags/*"])
+    error_message = "Name branches exactly (refs/heads/<branch>, no wildcard); the only pattern allowed is refs/tags/*."
+  }
+}
+
 variable "deploy_role_description" {
   description = "Description of the deploy role, where it differs from the usual sentence."
   type        = string
