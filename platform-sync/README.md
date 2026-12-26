@@ -26,7 +26,6 @@ root's command line  (platform_sync.py request) ──────────�
   write one, all of them as root: the release watcher, the nightly timer and
   root's command line. Nothing outside the host can ask. There is no GitHub
   workflow and no runner (see "Who may ask for a replay").
-
 - **Core is long-lived.** Each network has its own Core container that stays
   synced. A run never touches it.
 - **A run** stops Drive and Tenderdash, deletes their data, starts them with
