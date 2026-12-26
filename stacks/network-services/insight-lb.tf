@@ -86,6 +86,12 @@ resource "aws_lb" "insight" {
   security_groups    = [aws_security_group.insight_lb.id]
   subnets            = [for s in data.aws_subnet.default : s.id]
 
+  # The three dash.org names are CNAMEs for this load balancer's own name,
+  # at Cloudflare. A new one has a new name, so the API must refuse to
+  # delete this one. To delete it on purpose, set this to false and apply
+  # first.
+  enable_deletion_protection = true
+
   tags = local.insight_tags
 }
 
@@ -107,9 +113,12 @@ resource "aws_lb_target_group" "insight" {
   tags = local.insight_tags
 }
 
+# The host the load balancer sends to. Since 2026-12-11 that is
+# `insight-mainnet-2` (aws_instance.insight_serving in insight.tf). The
+# first host, aws_instance.insight, is stopped and is not registered.
 resource "aws_lb_target_group_attachment" "insight" {
   target_group_arn = aws_lb_target_group.insight.arn
-  target_id        = aws_instance.insight.id
+  target_id        = aws_instance.insight_serving.id
 }
 
 # Port 80 forwards like port 443 and does not redirect: api.dash.org is used

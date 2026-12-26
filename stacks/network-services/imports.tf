@@ -118,7 +118,13 @@ import {
 
 import {
   to = aws_lb_target_group_attachment.insight
-  id = "arn:aws:elasticloadbalancing:us-west-2:854439639386:targetgroup/insight-mainnet/d406d9259121d505,i-073cce4ac3c49b6f6"
+  id = "arn:aws:elasticloadbalancing:us-west-2:854439639386:targetgroup/insight-mainnet/d406d9259121d505,i-094a01e0015e08e2a"
+}
+
+# The serving host, built by hand on 2026-12-11 and adopted on 2026-12-26.
+import {
+  to = aws_instance.insight_serving
+  id = "i-094a01e0015e08e2a"
 }
 
 import {

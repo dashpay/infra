@@ -139,12 +139,24 @@ resource "aws_s3_bucket_lifecycle_configuration" "explorer_backups" {
   }
 }
 
-# --- Shared by both hosts --------------------------------------------------
+# --- The hosts' roles ------------------------------------------------------
 
-# The hosts' role: SSM, and the dump bucket.
+# One role per host: SSM, and in the bucket only what is its own network's.
+# A host writes its dumps under dumps/<network>/ and reads them back, and
+# reads what was handed to it under transfer/<network>/. It cannot write
+# under transfer/ and sees nothing of the other network.
+#
+# Until December 2026 both hosts shared one role that could read and write
+# the whole bucket, which then also held the code of the image build
+# (explorer-images.tf). Code running on the testnet host, in one of its
+# public containers for instance, could have changed what the next build
+# made for mainnet, the files an operator fetches from transfer/ to run as
+# root, and the dump a rebuilt mainnet host restores.
 resource "aws_iam_role" "explorer" {
-  name        = "platform-explorer-host"
-  description = "Platform Explorer hosts: SSM access and their database dumps"
+  for_each = local.explorers
+
+  name        = "platform-explorer-host-${each.key}"
+  description = "Platform Explorer host, ${each.key}: SSM access, its own database dumps, the Explorer's images"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -155,38 +167,64 @@ resource "aws_iam_role" "explorer" {
     }]
   })
 
-  tags = local.explorer_tags
+  tags = merge(local.explorer_tags, { Network = each.key })
 }
 
 resource "aws_iam_role_policy_attachment" "explorer_ssm" {
-  role       = aws_iam_role.explorer.name
+  for_each = local.explorers
+
+  role       = aws_iam_role.explorer[each.key].name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# The managed policy above would also let the hosts read every parameter in
+# Parameter Store (see the module).
+module "explorer_no_parameter_reads" {
+  for_each = local.explorers
+
+  source = "../../modules/no-parameter-reads"
+  role   = aws_iam_role.explorer[each.key].name
+}
+
 resource "aws_iam_role_policy" "explorer_backups" {
+  for_each = local.explorers
+
   name = "database-dumps"
-  role = aws_iam_role.explorer.id
+  role = aws_iam_role.explorer[each.key].id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
+        Sid      = "ListItsOwnPrefixes"
         Effect   = "Allow"
         Action   = "s3:ListBucket"
         Resource = aws_s3_bucket.explorer_backups.arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["dumps/${each.key}/*", "transfer/${each.key}/*"] }
+        }
       },
       {
+        Sid      = "WriteItsDumpsAndReadThemBack"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
-        Resource = "${aws_s3_bucket.explorer_backups.arn}/*"
+        Resource = "${aws_s3_bucket.explorer_backups.arn}/dumps/${each.key}/*"
+      },
+      {
+        Sid      = "ReadWhatWasHandedToIt"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.explorer_backups.arn}/transfer/${each.key}/*"
       },
     ]
   })
 }
 
 resource "aws_iam_instance_profile" "explorer" {
-  name = "platform-explorer-host"
-  role = aws_iam_role.explorer.name
+  for_each = local.explorers
+
+  name = "platform-explorer-host-${each.key}"
+  role = aws_iam_role.explorer[each.key].name
 }
 
 resource "aws_security_group" "explorer" {
@@ -280,7 +318,7 @@ resource "aws_instance" "explorer" {
   instance_type          = each.value.instance_type
   subnet_id              = data.aws_subnet.default[each.value.zone].id
   vpc_security_group_ids = [aws_security_group.explorer.id]
-  iam_instance_profile   = aws_iam_instance_profile.explorer.name
+  iam_instance_profile   = aws_iam_instance_profile.explorer[each.key].name
 
   # One IPv6 address: AWS's choice until it is written into
   # `local.explorers`, that one from then on (see there).
@@ -294,10 +332,13 @@ resource "aws_instance" "explorer" {
   # Explorer").
   user_data = file("${path.module}/files/explorer-user-data.sh")
 
+  # A hop limit of 1 keeps the containers (the frontend, the API and Caddy
+  # answer the internet) from reaching the role's credentials. What uses
+  # the role runs on the host itself: pe-db-backup and pe-set-image.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   root_block_device {

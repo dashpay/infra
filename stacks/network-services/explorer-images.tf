@@ -63,13 +63,55 @@ data "archive_file" "explorer_images" {
   output_file_mode = "0644"
 }
 
+# A bucket of its own for the build's code, which nothing but Terraform
+# writes: no host and no job has a permission on it but the build's read.
+# It is versioned, and the project below names the version it runs, so an
+# object changed behind Terraform's back is not what gets built. (Until
+# December 2026 the code lay under build/ in the hosts' dump bucket, which
+# the hosts could write.)
+resource "aws_s3_bucket" "explorer_build" {
+  bucket = "dash-platform-explorer-build-${data.aws_caller_identity.current.account_id}"
+
+  tags = local.explorer_tags
+}
+
+resource "aws_s3_bucket_versioning" "explorer_build" {
+  bucket = aws_s3_bucket.explorer_build.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "explorer_build" {
+  bucket = aws_s3_bucket.explorer_build.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "explorer_build" {
+  bucket = aws_s3_bucket.explorer_build.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
 # The object's name carries the hash of its content, so the project below
-# changes whenever the code does. (The bucket is not versioned.)
+# changes whenever the code does.
 resource "aws_s3_object" "explorer_images" {
-  bucket      = aws_s3_bucket.explorer_backups.id
-  key         = "build/explorer-images-${data.archive_file.explorer_images.output_sha256}.zip"
+  bucket      = aws_s3_bucket.explorer_build.id
+  key         = "explorer-images-${data.archive_file.explorer_images.output_sha256}.zip"
   source      = data.archive_file.explorer_images.output_path
   source_hash = data.archive_file.explorer_images.output_base64sha256
+
+  # The version id is only there once versioning is on.
+  depends_on = [aws_s3_bucket_versioning.explorer_build]
 }
 
 # --- The build --------------------------------------------------------------
@@ -108,7 +150,7 @@ data "aws_iam_policy_document" "explorer_images" {
   statement {
     sid       = "ReadItsOwnCode"
     actions   = ["s3:GetObject", "s3:GetObjectVersion"]
-    resources = ["${aws_s3_bucket.explorer_backups.arn}/build/*"]
+    resources = ["${aws_s3_bucket.explorer_build.arn}/*"]
   }
 
   # A login to the registry cannot be limited to a repository.
@@ -160,9 +202,12 @@ resource "aws_codebuild_project" "explorer_images" {
 
   concurrent_build_limit = 1
 
+  # The exact version Terraform uploaded, not whatever the key holds.
+  source_version = aws_s3_object.explorer_images.version_id
+
   source {
     type     = "S3"
-    location = "${aws_s3_bucket.explorer_backups.id}/${aws_s3_object.explorer_images.key}"
+    location = "${aws_s3_bucket.explorer_build.id}/${aws_s3_object.explorer_images.key}"
 
     buildspec = <<-YAML
       version: 0.2
@@ -204,8 +249,10 @@ resource "aws_codebuild_project" "explorer_images" {
 # --- The hosts pull ---------------------------------------------------------
 
 resource "aws_iam_role_policy" "explorer_pull" {
+  for_each = local.explorers
+
   name = "pull-explorer-images"
-  role = aws_iam_role.explorer.id
+  role = aws_iam_role.explorer[each.key].id
 
   policy = jsonencode({
     Version = "2012-10-17"
