@@ -594,10 +594,15 @@ class Fence(OnHost):
         reject = ["-j", "REJECT", "--reject-with", "icmp-net-prohibited"]
         self.assertEqual(ps.isolation_rules("mainnet", "172.30.25.0/24"),
                          [["-s", "172.30.25.0/24", "!", "-d", "172.16.0.0/12", *reject]])
-        # testnet keeps the internet and Docker's range; these four it does not get to.
-        self.assertEqual(ps.isolation_rules("testnet", "172.30.24.0/24"),
-                         [["-s", "172.30.24.0/24", "-d", d, *reject]
-                          for d in ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.168.0.0/16")])
+        # testnet keeps the internet and Docker's range; these four it does not get to,
+        # except on port 53, where the host's resolver is asked.
+        fenced = ps.isolation_rules("testnet", "172.30.24.0/24")
+        self.assertEqual(fenced,
+                         [["-s", "172.30.24.0/24", "-d", d, *match, *reject]
+                          for d in ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.168.0.0/16")
+                          for match in (["-p", "tcp", "!", "--dport", "53"], ["-p", "udp", "!", "--dport", "53"], ["-p", "icmp"])])
+        # No rule of the fence matches a lookup, whatever order the rules stand in.
+        self.assertFalse([r for r in fenced if "--dport" not in r and r[r.index("-p") + 1] in ("tcp", "udp")])
 
     @unittest.skipUnless(os.path.exists("/bin/sh") and firewall_unit(), "needs /bin/sh and the unit file")
     def test_the_unit_adds_the_very_rules_the_daemon_looks_for(self):
@@ -647,11 +652,14 @@ class Fence(OnHost):
             self.assertIsNone(self.ask(f"{network}-2", s=s))
             self.assertEqual(s.state["phase"], "syncing")
 
-    def test_one_rule_of_four_missing_is_put_back(self):
-        missing = self.host.rules.pop(2)                      # one of testnet's four
+    def test_one_rule_of_the_fence_missing_is_put_back(self):
+        whole = len(self.host.rules)                          # mainnet's one and testnet's twelve
+        self.assertEqual(whole, 1 + 3 * len(ps.FENCED_RANGES))
+        missing = self.host.rules.pop(2)                      # one of testnet's
+        self.assertIn(missing, ps.isolation_rules("testnet", self.SUBNETS["testnet"]))
         self.assertTrue(self.s.isolate())
         self.assertEqual(self.host.rules[0], missing)
-        self.assertEqual(len(self.host.rules), 5)
+        self.assertEqual(len(self.host.rules), whole)
 
     def test_the_fence_is_looked_after_while_the_node_is_idle(self):
         self.host.rules = []

@@ -12,7 +12,12 @@ Documentation=https://github.com/dashpay/infra/tree/master/platform-sync
 #
 # testnet: the stack syncs from the internet and keeps it, and Docker's private
 # range with it. It has no business on the other private ranges (the LAN is
-# one), the tailnet's range or link-local: nothing is forwarded there.
+# one), the tailnet's range or link-local: TCP, UDP and ICMP are not forwarded
+# there, except to port 53. Docker's resolver sends a container's lookups on to
+# the host's upstream server from the stack's own network, and that server is
+# usually in one of those ranges; one rule for everything would cut the stack
+# off from every name. Each rule is one that does not match DNS, not an accept
+# in front of a reject, because the daemon inserts a missing rule at the top.
 #
 # platform_sync.py looks for these same rules and puts back the ones that are
 # missing (isolation_rules). Change the two together, and the subnets with
@@ -25,8 +30,8 @@ PartOf=docker.service
 Type=oneshot
 RemainAfterExit=yes
 Environment=MAINNET_SUBNET=172.30.25.0/24 TESTNET_SUBNET=172.30.24.0/24
-ExecStart=/bin/sh -c 'set -e; rule() { iptables -w 5 -C DOCKER-USER "$@" 2>/dev/null || iptables -w 5 -I DOCKER-USER "$@"; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -j REJECT --reject-with icmp-net-prohibited; done'
-ExecStop=/bin/sh -c 'rule() { iptables -w 5 -D DOCKER-USER "$@" 2>/dev/null || true; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -j REJECT --reject-with icmp-net-prohibited; done'
+ExecStart=/bin/sh -c 'set -e; rule() { iptables -w 5 -C DOCKER-USER "$@" 2>/dev/null || iptables -w 5 -I DOCKER-USER "$@"; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -p tcp ! --dport 53 -j REJECT --reject-with icmp-net-prohibited; rule -s "$TESTNET_SUBNET" -d "$d" -p udp ! --dport 53 -j REJECT --reject-with icmp-net-prohibited; rule -s "$TESTNET_SUBNET" -d "$d" -p icmp -j REJECT --reject-with icmp-net-prohibited; done'
+ExecStop=/bin/sh -c 'rule() { iptables -w 5 -D DOCKER-USER "$@" 2>/dev/null || true; }; rule -s "$MAINNET_SUBNET" ! -d 172.16.0.0/12 -j REJECT --reject-with icmp-net-prohibited; for d in 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 192.168.0.0/16; do rule -s "$TESTNET_SUBNET" -d "$d" -p tcp ! --dport 53 -j REJECT --reject-with icmp-net-prohibited; rule -s "$TESTNET_SUBNET" -d "$d" -p udp ! --dport 53 -j REJECT --reject-with icmp-net-prohibited; rule -s "$TESTNET_SUBNET" -d "$d" -p icmp -j REJECT --reject-with icmp-net-prohibited; done'
 
 [Install]
 WantedBy=docker.service

@@ -250,7 +250,20 @@ def isolation_rules(network, subnet):
     reject = ["-j", "REJECT", "--reject-with", "icmp-net-prohibited"]
     if network == "mainnet":
         return [["-s", subnet, "!", "-d", LOCAL_RANGE, *reject]]
-    return [["-s", subnet, "-d", fenced, *reject] for fenced in FENCED_RANGES]
+    # Name lookups stay open: Docker's resolver sends a container's lookup on to the host's
+    # upstream server from the stack's own network, and that server is usually in one of
+    # these ranges (a router on the LAN, the tailnet's resolver). So each range gets three
+    # rules, none of which matches port 53, where one rule for everything would have cut
+    # the stack off from every name. Written as rules that do not match DNS, not as an
+    # accept in front of a reject: the daemon inserts a missing rule at the top of the
+    # chain, so nothing here may depend on the order the rules stand in.
+    rules = []
+    for fenced in FENCED_RANGES:
+        to = ["-s", subnet, "-d", fenced]
+        rules += [[*to, "-p", "tcp", "!", "--dport", "53", *reject],
+                  [*to, "-p", "udp", "!", "--dport", "53", *reject],
+                  [*to, "-p", "icmp", *reject]]
+    return rules
 
 
 def counting_rules(subnet, tag):

@@ -323,9 +323,20 @@ can reach is limited at the network level, with REJECT rules in Docker's
 | Stack | Subnet | Forwarded traffic that is rejected |
 |---|---|---|
 | mainnet | `172.30.25.0/24` | everything outside `172.16.0.0/12`, Docker's private range |
-| testnet | `172.30.24.0/24` | `10.0.0.0/8`, `100.64.0.0/10` (the tailnet), `169.254.0.0/16`, `192.168.0.0/16` (the LAN) |
+| testnet | `172.30.24.0/24` | TCP, UDP and ICMP to `10.0.0.0/8`, `100.64.0.0/10` (the tailnet), `169.254.0.0/16`, `192.168.0.0/16` (the LAN), except to port 53 |
 
 Testnet keeps the internet, which it syncs from, and `172.16.0.0/12`.
+
+**Port 53 is left open on purpose.** Docker's resolver in a container sends a
+lookup on to the host's upstream server from the container's own network,
+unless that server is a loopback address of the host. On a host behind a
+router that server is on the LAN, which is fenced: with one reject for
+everything, the testnet stack could not look up a single name from the moment
+the rules went in. So a testnet container can still reach port 53 on a host of
+those ranges, and nothing else there. The exception is made inside each rule
+(three per range, none of which matches DNS) and not as an accept in front of
+a reject, because the daemon inserts a missing rule at the top of the chain
+and an accept would then stand below it.
 
 `platform-sync-firewall.service` adds the rules when Docker starts. A firewall
 reload empties the chain, and a boot at which that unit fails leaves it
@@ -359,16 +370,12 @@ Also left as it is: traffic inside `172.16.0.0/12`. Other Docker networks on
 the host are in that range, and what separates a stack from them is Docker's
 own isolation between bridge networks, not these rules.
 
-**Before the testnet rules go on a host, look at its resolver.** Docker's
-resolver in a container sends a lookup on to the host's upstream server from
-the container's own network, unless that server is a loopback address of the
-host. If the upstream is in a fenced range (a router on the LAN, the tailnet's
-resolver), the testnet stack's lookups are rejected from then on.
-`sudo docker exec <testnet core container> cat /etc/resolv.conf` shows it:
-recent Docker versions name the upstream servers in an `ExtServers` comment.
-If one of them is in a fenced range, the exception has to be made in the unit
-and in `isolation_rules` both: the daemon inserts a missing reject at the top
-of the chain, above a rule that was added by hand.
+**After the testnet rules go on a host, check that the stack still resolves
+names**: `sudo /srv/platform-sync/bin/pscompose testnet exec core getent hosts github.com`.
+The rules were written for a resolver that is asked on port 53; this was not
+tried on a host. A rule added to the chain by hand does not help if it does
+not: the daemon inserts a missing reject at the top, above it. A change has to
+be made in the unit and in `isolation_rules` both.
 
 ## Operating it
 
@@ -491,9 +498,8 @@ sudo chmod 700 /srv/platform-sync/spool/requests
    runner `<hostname>-platform-sync` (label `platform-sync`). Stopping the
    container only leaves it listed as offline; removing it there is what ends
    its registration.
-6. Before the new firewall unit and daemons run, look at the resolver the
-   testnet containers are given ("What the stacks can reach"): the testnet
-   rules are new.
+6. The testnet rules are new on such a host. After step 7, check that the
+   testnet stack still resolves names ("What the stacks can reach").
 7. Install the code (`install.sh`, or copy the Python files, the units and
    `compose.override.yml` by hand), then
    `sudo systemctl enable --now platform-sync-nightly.timer` and
@@ -501,7 +507,8 @@ sudo chmod 700 /srv/platform-sync/spool/requests
    units that were running keep the code they started with. Restarting a
    daemon does not stop a replay; it fails a request that was claimed but not
    yet started.
-8. Look: `sudo iptables -S DOCKER-USER` has the five REJECT rules,
+8. Look: `sudo iptables -S DOCKER-USER` has the thirteen REJECT rules (one
+   for mainnet, three for each of testnet's four ranges),
    `systemctl list-timers platform-sync-nightly.timer` names the next 00:30
    UTC, and `sudo python3 /opt/platform-sync/platform_sync.py resolve --network testnet`
    prints what `auto` comes to.
