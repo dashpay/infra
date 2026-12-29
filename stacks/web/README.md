@@ -46,6 +46,10 @@ key and passes the request on.
 website bucket in `us-east-1` holds the redirect rule, with a distribution
 and a certificate in front.
 
+**Alarms on the host of www.dash.org** (`website-server-alarms.tf`): its CPU
+above 80%, and its CPU credits under 60, each for ten minutes. They have no
+action; the status console reads the account's alarms and opens an incident.
+
 ## What is not here
 
 | What | Where it is |
@@ -57,6 +61,7 @@ and a certificate in front.
 | The sites' content | The bucket. Published by the repositories above, not by Terraform |
 | The OpenAI key | SSM parameter `/grovedb-site/openai-key` (SecureString, `us-west-2`), made by hand. Terraform names it and never reads it |
 | The repositories' secrets and workflows | Each repository |
+| The host of `www.dash.org`, `dash.dev` and `dashfoundation.io` | Made by `dashpay/dash-platform-website`. Only its two alarms are here |
 | The `quorums.*.networks.dash.org` distributions | CloudFormation stacks (`quorums-cdn-*`). Not part of this stack |
 
 ## Rebuild from nothing
