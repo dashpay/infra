@@ -5,7 +5,7 @@
 # passwords and MFA devices. They are secrets or belong to the person, and
 # nothing secret may reach the state. They are made by hand (README).
 #
-# These two are all the users the account has. `quantum`, `vivek` and
+# These three are all the users the account has. `quantum`, `vivek` and
 # `gitlab-runner`, which were here, and the service users `backup-wp2021`,
 # `backup-forum2023` (stack `storage`) and `wordpress-media` (stack `web`)
 # were deleted on 2026-12-14. A new user needs a reason that a role cannot
@@ -32,6 +32,19 @@ locals {
     infraclaw-worker = {
       aws_managed_policies = []
     }
+
+    # Reads the account's activity log and the Organization's costs, and
+    # nothing else (aws-watch.tf). A user and not a role because what uses
+    # it runs outside AWS.
+    infraclaw-aws-watch = {
+      aws_managed_policies = []
+    }
+  }
+
+  # The policies written in this stack, by the user that holds them.
+  user_own_policies = {
+    infraclaw-worker    = [aws_iam_policy.infraclaw_worker.arn]
+    infraclaw-aws-watch = [aws_iam_policy.aws_watch.arn]
   }
 
   user_policy_attachments = merge([
@@ -76,10 +89,14 @@ resource "aws_iam_user_policy_attachments_exclusive" "this" {
   user_name = aws_iam_user.this[each.key].name
   policy_arns = concat(
     [for policy in each.value.aws_managed_policies : "arn:aws:iam::aws:policy/${policy}"],
-    each.key == "infraclaw-worker" ? [aws_iam_policy.infraclaw_worker.arn] : [],
+    lookup(local.user_own_policies, each.key, []),
   )
 
-  depends_on = [aws_iam_user_policy_attachment.this, aws_iam_user_policy_attachment.infraclaw_worker]
+  depends_on = [
+    aws_iam_user_policy_attachment.this,
+    aws_iam_user_policy_attachment.infraclaw_worker,
+    aws_iam_user_policy_attachment.aws_watch,
+  ]
 }
 
 # No user here has an inline policy.
