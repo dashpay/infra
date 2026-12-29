@@ -39,7 +39,7 @@ server {
 
     limit_conn prh_conn 20;
 
-    # Only /ingest takes a body of any size.
+    # Only /ingest and /ingest/verdicts take a body of any size.
     client_max_body_size 64k;
 
     # Headers pass through as the client sent them, Origin included. No
@@ -53,13 +53,23 @@ server {
     # The service ends a request at 30 s itself.
     proxy_read_timeout    35s;
 
-    # One post of about 110 KB every 15 minutes, from GitHub-hosted runners.
+    # A snapshot of about 1 MB (December 2026), from GitHub-hosted runners.
     # The limit equals the service's PR_HYGIENE_BODY_LIMIT, and the body is
     # streamed so the service checks the token before reading it.
     location = /ingest {
-        client_max_body_size    1m;
+        client_max_body_size    ${ingest_body_limit};
         proxy_request_buffering off;
         limit_req zone=prh_ingest burst=5 nodelay;
+        proxy_pass http://prh_service;
+    }
+
+    # Verdicts, from the governed repositories' own runs. The service's limit
+    # for these is fixed at 1 MiB (BODY_LIMIT in its push.rs). Self-hosted
+    # runners share an address, so not the tight rate of /ingest.
+    location = /ingest/verdicts {
+        client_max_body_size    1m;
+        proxy_request_buffering off;
+        limit_req zone=prh_page burst=60 nodelay;
         proxy_pass http://prh_service;
     }
 
