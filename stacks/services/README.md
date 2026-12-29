@@ -63,8 +63,9 @@ To restore: stop the container, put the unpacked copy in place as
 
 `modules/pr-hygiene/files/nginx-*.conf.tftpl` implement the rules in the
 service's README ("In front of it"): timeouts, connection and rate limits,
-the 1 MB ingest limit, and an access log that holds paths only, with no
-query strings and no headers. HTTP/2 is off for now; the file says why.
+the body limits (4 MiB for `/ingest`, `ingest_body_limit` in the module;
+1 MiB for `/ingest/verdicts`), and an access log that holds paths only, with
+no query strings and no headers. HTTP/2 is off for now; the file says why.
 
 ### Not set up yet
 

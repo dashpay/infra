@@ -26,6 +26,12 @@ locals {
   region     = data.aws_region.current.region
   url        = "https://${var.hostname}"
 
+  # The largest snapshot POST /ingest takes, in bytes (4 MiB). nginx and the
+  # service both get it from here, so the two limits cannot drift apart. The
+  # repository variable PR_HYGIENE_BODY_LIMIT, which the sender trims to, must
+  # not be larger.
+  ingest_body_limit = 4194304
+
   # The uid the image runs as (distroless "nonroot").
   service_uid = 65532
 
@@ -145,6 +151,7 @@ locals {
           # Character for character the repository variable
           # PR_HYGIENE_SERVICE_URL: the token's audience.
           PR_HYGIENE_OIDC_AUDIENCE = local.url
+          PR_HYGIENE_BODY_LIMIT    = tostring(local.ingest_body_limit)
         }
         logging = {
           driver  = "json-file"
@@ -154,7 +161,7 @@ locals {
     }
   }
 
-  nginx_vars = { hostname = var.hostname }
+  nginx_vars = { hostname = var.hostname, ingest_body_limit = local.ingest_body_limit }
 
   unit_tls = <<-EOT
     [Unit]
