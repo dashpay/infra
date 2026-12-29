@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   CloudFront in front of the Dash quorum service. One stack per network
   (testnet, mainnet, devnet-*). Origin is the existing ELB; /quorums,
-  /previous and /masternodes are cached at the edge on a path-only key.
+  /previous and /masternodes are cached at the edge on a path-only key;
+  /proofs takes POST and is not cached.
 
 Parameters:
   HostName:
@@ -107,6 +108,14 @@ Resources:
           CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad   # AWS managed: CachingDisabled
           OriginRequestPolicyId: !Ref CorsHostOriginRequestPolicy
         CacheBehaviors:
+          - PathPattern: /proofs         # POST: quorum proofs for the Platform SDK, made per request
+            TargetOriginId: quorum-elb
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]   # CloudFront has no smaller set with POST
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad   # AWS managed: CachingDisabled
+            OriginRequestPolicyId: !Ref CorsHostOriginRequestPolicy
           - PathPattern: /quorums
             TargetOriginId: quorum-elb
             ViewerProtocolPolicy: redirect-to-https
