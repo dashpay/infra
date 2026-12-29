@@ -137,9 +137,6 @@ earlier versions that had the RPC password written in them.
   then `systemctl start quorum-list-server`. Check `/health` **and**
   `/quorums` on port 3000: `/health` answers even when the server has no
   quorums to give.
-- Testnet only: add the `/proofs` cache behaviour to the CloudFront
-  distribution (all methods, caching disabled). It was added by hand to the
-  live distribution and is not in the template.
 - The faucet's target groups, rules and DNS record, if the load balancer is
   new. They are not this stack's.
 
@@ -169,8 +166,8 @@ server is complete once it has the password.
 **What would be lost:** the chain data until it has synced again; the RPC
 passwords (new ones are made); the log files; the versions installed by
 hand (new hosts install what `core_version` and `hosts.tf` say); the
-`/proofs` behaviour on testnet; the distributions' and the load balancer's
-DNS names; the NAT gateway's and the bastion's public addresses.
+distributions' and the load balancer's DNS names; the NAT gateway's and the
+bastion's public addresses.
 
 ### Rebuilding one host
 
@@ -221,9 +218,11 @@ migrated by 23.1.8 and cannot be opened by 22.
   `files/quorums-cdn.yaml`. Their parameters are written in
   `modules/quorum-network/cdn.tf` but ignored until someone takes the
   `ignore_changes` line out, and the stacks carry no default tags: the file
-  says why. Testnet's distribution differs from its template (the `/proofs`
-  behaviour), so **any update of `quorums-cdn-testnet` that touches the
-  distribution removes `/proofs`** unless the template has it by then.
+  says why. The `/proofs` behaviour was added by hand to both live
+  distributions (mainnet's on 2026-12-29) and is in the template since then.
+  Until the stacks are updated with this template, CloudFormation does not
+  know about it: **an update with an older template removes `/proofs`**, and
+  the Platform SDK's quorum proofs then fail with HTTP 403.
 - **Disk.** The quorum servers write an unrotated log to an 8 GiB disk. It
   filled mainnet's on 2026-10-30.
 - **SSH to the bastion from anywhere is kept on purpose.** It offers
