@@ -157,6 +157,24 @@ resource "aws_iam_user_policies_exclusive" "this" {
 #     with its own role). Writing only: the worker cannot read the bucket,
 #     and the database dumps under `dumps/` are the hosts' own.
 # No stop or start, no instance type, no tags.
+#
+# And the host that serves www.dash.org (since 2026-12-29, the owner's
+# decision, the evening the site moved to it: "if ... the server starts
+# overloaded, add standing instructions to increase the size of the
+# node"). It is made by dashpay/dash-platform-website, not here. On that
+# one instance:
+#   - stop and start;
+#   - set its instance type to t4g.medium (the size it has today),
+#     t4g.large or t4g.xlarge and to nothing else. `ec2:Attribute/InstanceType` is in the request only when the
+#     call sets the instance type, so every other use of
+#     ModifyInstanceAttribute (termination protection, security groups,
+#     user data) is refused. Today's size is in the list so that a
+#     host AWS has no capacity to start larger can be started as it was,
+#     not left stopped; making a running host smaller again is not the
+#     worker's, and its rules say so.
+# No login there, no SSM, no reboot, no terminate. When the worker may use
+# this is in its own rules; its alarms are in stacks/web
+# (website-server-alarms.tf).
 data "aws_iam_policy_document" "infraclaw_worker" {
   statement {
     sid = "Look"
@@ -274,6 +292,30 @@ data "aws_iam_policy_document" "infraclaw_worker" {
       "s3:PutObject",
     ]
     resources = ["arn:aws:s3:::dash-platform-explorer-backups-854439639386/transfer/*"]
+  }
+
+  # The host that serves www.dash.org. If it is replaced, its new id goes
+  # into both statements, and into stacks/web/website-server-alarms.tf.
+  statement {
+    sid = "StopAndStartWebsiteServer"
+    actions = [
+      "ec2:StartInstances",
+      "ec2:StopInstances",
+    ]
+    resources = ["arn:aws:ec2:us-west-2:854439639386:instance/i-04bb119eb325e3f73"]
+  }
+
+  statement {
+    sid       = "EnlargeWebsiteServer"
+    actions   = ["ec2:ModifyInstanceAttribute"]
+    resources = ["arn:aws:ec2:us-west-2:854439639386:instance/i-04bb119eb325e3f73"]
+
+    # 4 GB (today's size), 8 GB with the same two processors, 16 GB with four.
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:Attribute/InstanceType"
+      values   = ["t4g.medium", "t4g.large", "t4g.xlarge"]
+    }
   }
 
   statement {
