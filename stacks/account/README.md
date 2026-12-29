@@ -10,7 +10,8 @@ adopted with `imports.tf`.
 |---|---|
 | `state-bucket.tf` | The bucket `dash-terraform-state-854439639386` (`us-east-1`) that holds every stack's state: versioning, encryption, public-access block, object ownership. It has no bucket policy and no lifecycle rule |
 | `github-oidc.tf` | The GitHub Actions identity provider (`token.actions.githubusercontent.com`). Every deploy role in the other stacks trusts it |
-| `iam-users.tf` | The users `daniel` and `infraclaw-worker` (the infraclaw bot's worker: look, log in to devnet hosts, testnet hosts and the status console's host, run commands on the two Platform Explorer hosts and on the mainnet quorum list server, stop and start the latter, and stop, start and enlarge the host of www.dash.org), the AWS-managed policies attached to them and their inline policies |
+| `aws-watch.tf` | What the user `infraclaw-aws-watch` may do: read CloudTrail's event history here, and assume one read-only role in the management account |
+| `iam-users.tf` | The users `daniel`, `infraclaw-aws-watch` and `infraclaw-worker` (the infraclaw bot's worker: look, log in to devnet hosts, testnet hosts and the status console's host, run commands on the two Platform Explorer hosts and on the mainnet quorum list server, stop and start the latter, and stop, start and enlarge the host of www.dash.org), the AWS-managed policies attached to them and their inline policies |
 | `iam-groups.tf` | The group `kops` (no members) and its five AWS-managed policies |
 | `iam-account.tf` | The account alias `dashdev` and the password policy |
 | `ipam.tf` | The IPAM `org-ipam` (home region `us-east-1`), the pools `byoip-top-level` and `byoip-us-west-2`, and the owned block `68.67.122.0/24` provisioned in each |
@@ -24,8 +25,8 @@ in the comments of `github-oidc.tf` and `ipam.tf`.
 
 - **Access keys, console passwords, MFA devices.** Secrets, or the person's
   own. They are made by hand and never reach the state.
-- **Any other user.** The account has the two above and no others since
-  2026-12-14, when `quantum`, `vivek`, `gitlab-runner` and the service users
+- **Any other user.** The account has the three above and no others. On
+  2026-12-14 `quantum`, `vivek`, `gitlab-runner` and the service users
   `backup-wp2021`, `backup-forum2023` (stack `storage`) and
   `wordpress-media` (stack `web`) were deleted.
 - **Elastic IPs.** Each belongs to the stack of the host that uses it.
@@ -122,10 +123,12 @@ terraform apply \
   -target=aws_iam_user_policy_attachment.this \
   -target=aws_iam_policy.infraclaw_worker \
   -target=aws_iam_user_policy_attachment.infraclaw_worker \
+  -target=aws_iam_policy.aws_watch \
+  -target=aws_iam_user_policy_attachment.aws_watch \
   -target=aws_iam_group_policy_attachment.kops
 ```
 
-Terraform recreates the provider, the alias, the password policy, the two
+Terraform recreates the provider, the alias, the password policy, the three
 users with their policies, and the group. In the same account the provider
 gets the same ARN, so role trust policies that name it stay valid.
 
@@ -133,9 +136,16 @@ By hand afterwards, because Terraform does not hold them:
 
 | What | Who had it on 2026-12-26 | How |
 |---|---|---|
-| Access keys | `daniel` (one active, one inactive), `infraclaw-worker` (one active) | `aws iam create-access-key`, then put the new key wherever the old one was used. The worker's key is held by the infraclaw bot's operator; this repository does not record where |
+| Access keys | `daniel` (one active, one inactive), `infraclaw-worker` (one active); `infraclaw-aws-watch` came after that date and needs one | `aws iam create-access-key`, then put the new key wherever the old one was used. The worker's key is held by the infraclaw bot's operator; this repository does not record where |
 | Console passwords | `daniel` | `aws iam create-login-profile` with a password reset required |
 | MFA | `daniel` (virtual device) | The person enrols a new device after signing in |
+
+And in the management account (`103738324493`), the role
+`infraclaw-aws-watch`: its trust policy names
+`arn:aws:iam::854439639386:user/infraclaw-aws-watch` and nothing else, its
+permissions are `ce:GetCostAndUsage`, `cloudtrail:LookupEvents` and
+`ec2:DescribeRegions`. IAM keeps a trusted user by its internal id, so after
+the user is recreated the trust policy has to be written again.
 
 **Lost:** the key descriptions kept as user tags. A recreated user has a new
 internal id; nothing known refers to it.
