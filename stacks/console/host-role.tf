@@ -1,13 +1,11 @@
 # The status host's role, `dash-status-server`.
 #
-# The console's agent container is the process that is meant to use it.
-# Nothing enforces that: the instance allows two metadata hops (host.tf), so
-# every container on the host, the public web container included, can reach
-# the metadata service and read this role's credentials (checked 2026-11-21:
-# all five containers get an IMDSv2 token). The host has no firewall rule
-# against it and the containers' network is defined in `dashpay/status`, not
-# here. Until that is fixed there, treat a compromise of any container on the
-# host as a compromise of this role. The role is what lets the agent find
+# Only the console's agent container can use it. The instance allows two
+# metadata hops because that container needs them (host.tf); a rule on the host
+# refuses the metadata service to every container that is not on the agent's own
+# bridge. Both are in `dashpay/status` (`deploy/metadata-guard.sh`, README, "AWS
+# credentials on the host") and live since 2027-01-01. A host rebuilt from here
+# does not have the rule until it is installed. The role is what lets the agent find
 # hosts, get its SSH key onto them, keep the engine's records, and build and
 # remove console devnets. It is the console's whole reach into AWS, so it is
 # written out in full here, exactly as it was found on 2026-11-20.
@@ -421,9 +419,9 @@ resource "aws_iam_role_policy" "status_inventory" {
 # cannot be scoped by tag. This is `deploy/iam/status-blocklist.json` there,
 # narrowed to this account.
 #
-# Read the note at the top of this file first: every container on the status
-# host can reach this role. With this policy that includes the entries of the
-# tagged ACLs.
+# Read the note at the top of this file first: what keeps the other containers
+# from this role is a rule on the host. With this policy the role reaches the
+# entries of the tagged ACLs too.
 resource "aws_iam_role_policy" "status_blocklist" {
   name = "status-blocklist"
   role = aws_iam_role.status_server.name

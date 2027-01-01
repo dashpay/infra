@@ -75,12 +75,13 @@ resource "aws_instance" "status" {
     http_tokens   = "required"
 
     # 2, not 1: the agent runs in a container and takes the role's
-    # credentials from the metadata service, one network hop further away.
+    # credentials from the metadata service, one network hop further away. The
+    # other containers are kept from it by a rule on the host (host-role.tf).
     http_put_response_hop_limit = 2
   }
 
   # The only disk. Everything the console keeps on the host is on it, it is
-  # deleted with the instance, and nothing takes a snapshot of it. It is not
+  # deleted with the instance; snapshots.tf keeps a week of daily copies. It is not
   # encrypted, and that cannot be changed on a volume that exists.
   # `encrypted` is left out on purpose: the account encrypts every new
   # volume since December 2026 (stacks/account, iam-account.tf), so a host
