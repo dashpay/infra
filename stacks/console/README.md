@@ -17,6 +17,7 @@ hand between February and October 2026 and is adopted here as it runs.
 | `devnets.tf` | What devnets are built into: the VPC `dashnet-devnets` (`10.42.0.0/16`), its subnet, internet gateway and route table, the security group `dashnet-devnet-nodes` with its nine rules, and the key pair `dash-status-agent` |
 | `dns.tf` | The record `status.testnet.networks.dash.org` |
 | `lookups.tf` | What is used and not owned (below) |
+| `snapshots.tf` | A snapshot of the host's disk every day, seven kept |
 | `tags.tf` | One tag kept as found |
 
 ## What is not here
@@ -74,10 +75,10 @@ Delete `imports.tf`, then `terraform apply`.
 
 ### What exists only on the status host
 
-Nothing on the host is backed up. There is no snapshot of its disk, no
-image, no AWS Backup plan, no job on the host that copies anything away,
-and the host's role cannot write to S3 (checked 2026-11-20). The disk is
-deleted with the instance. Termination protection is on since December
+The only backup is a daily snapshot of the disk, seven kept (`snapshots.tf`).
+Restoring from one has not been tried. No job on the host copies anything
+away, and the host's role cannot write to S3 (checked 2026-11-20). The disk is
+deleted with the instance; the snapshots stay. Termination protection is on since December
 2026, so the API refuses to terminate the host; it does not protect the
 disk from anything else.
 
