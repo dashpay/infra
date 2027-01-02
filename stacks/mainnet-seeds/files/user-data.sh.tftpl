@@ -1,0 +1,70 @@
+#!/bin/bash
+# First boot of a mainnet seed: writes the two scripts and lets systemd run
+# them, so that a download that fails is tried again.
+set -eu
+
+cat > /etc/seed.env <<'SEED_ENV'
+SEED_NAME=${name}
+SEED_IP=${ip}
+SEED_ENV
+
+cat > /usr/local/sbin/seed-setup <<'SEED_SETUP'
+${setup}
+SEED_SETUP
+
+cat > /usr/local/sbin/seed-cert <<'SEED_CERT'
+${cert}
+SEED_CERT
+
+chmod 755 /usr/local/sbin/seed-setup /usr/local/sbin/seed-cert
+
+cat > /etc/systemd/system/seed-setup.service <<'UNIT'
+[Unit]
+Description=Set up the mainnet seed (once)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/seed/done
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/seed.env
+ExecStart=/usr/local/sbin/seed-setup
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/seed-cert.service <<'UNIT'
+[Unit]
+Description=Keep the seed's certificate current
+ConditionPathExists=/var/lib/seed/done
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/seed.env
+ExecStart=/usr/local/sbin/seed-cert
+TimeoutStartSec=5min
+UNIT
+
+# Let's Encrypt allows five failed validations of a name an hour.
+cat > /etc/systemd/system/seed-cert.timer <<'UNIT'
+[Unit]
+Description=Keep the seed's certificate current
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now seed-cert.timer
+systemctl enable seed-setup.service
+systemctl start --no-block seed-setup.service
