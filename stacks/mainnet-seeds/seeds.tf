@@ -14,7 +14,11 @@ locals {
   # address to a host that is not ready, a recreated one included.
   # Change an entry, never remove one: removing it takes the address off its
   # host and leaves it on none.
-  serving = {}
+  serving = {
+    seed-1 = "i-0a3596a58bcd0590e"
+    seed-2 = "i-0ad5951bcd280d8d0"
+    seed-3 = "i-0aa1d6794767ed734"
+  }
 
   # zone: where the seed has always been.
   # allocation: the address the name points at. It was there before this
