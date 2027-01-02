@@ -15,10 +15,15 @@ export DEBIAN_FRONTEND=noninteractive
 
 # Core takes memory in bursts, most of all while it syncs.
 if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
-  [ -f /swapfile ] || { fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile; }
+  if [ "$(blkid -p -s TYPE -o value /swapfile 2>/dev/null)" != swap ]; then
+    rm -f /swapfile
+    fallocate -l 8G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile
+  fi
   swapon /swapfile
-  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
+grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
 # Keep container logs from filling the disk.
 mkdir -p /etc/docker
@@ -27,7 +32,7 @@ echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file":
 dpkg --configure -a || dpkg --remove --force-remove-reinstreq dashmate || true
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y openssl
-command -v docker >/dev/null || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
+docker compose version >/dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
 
 # dashmate, from the release's package, checked against its SHA256SUMS.
 installed() { [ "$(dpkg-query -W -f='${Status}' dashmate 2>/dev/null)" = 'install ok installed' ]; }
