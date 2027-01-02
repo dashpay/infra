@@ -74,10 +74,10 @@ seed at a time:
    one:
 
    ```sh
-   sudo systemctl start seed-cert; sudo journalctl -u seed-cert -n 5 --no-pager
+   sudo systemctl start seed-cert; echo "exit status $?"; sudo journalctl -u seed-cert -n 5 --no-pager
    ```
 
-   It must say `certificate until`. If it says `nothing to do`, the host does
+   It must say `exit status 0` and `certificate until`. If it says `nothing to do`, the host does
    not know its new address yet: run it again after a few seconds. Until it
    is done, normally well under a minute, clients get a self-signed
    certificate and turn to another seed.
@@ -87,7 +87,12 @@ seed at a time:
    and both chains are at the tip. `--at <address>` asks a host that does not
    have the seed's address yet, without the certificate.
 
-**The way back:** write the old host's instance id into `serving` and apply.
+**The way back:** write the old host's instance id into `serving` and apply,
+with `-target='aws_eip_association.seed["seed-1"]'` while other seeds named
+there have not been moved yet.
+Never remove the entry, which would leave the address on no host, and never
+move an address by hand without writing the same instance here: the next
+apply would move it back.
 
 ## Upgrading
 
