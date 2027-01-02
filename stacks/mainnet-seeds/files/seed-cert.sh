@@ -23,10 +23,13 @@ if [ -z "${SEED_SKIP_ADDRESS_CHECK:-}" ]; then
   fi
 fi
 
-# Good: three more days (or $3 seconds), a key that belongs to it, and not the
-# self-signed one from seed-setup, whose issuer is the name itself.
+# Good: three more days (or $3 seconds), for the name and the address, a key
+# that belongs to it, and not the self-signed one from seed-setup, whose
+# issuer is the name itself.
 good() {
   openssl x509 -in "$1" -noout -checkend "${3:-259200}" >/dev/null 2>&1 &&
+    openssl x509 -in "$1" -noout -checkhost "$SEED_NAME" | grep -q "does match" &&
+    openssl x509 -in "$1" -noout -checkip "$SEED_IP" | grep -q "does match" &&
     ! openssl x509 -in "$1" -noout -issuer | grep -qF "$SEED_NAME" &&
     [ "$(openssl x509 -in "$1" -noout -pubkey)" = "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]
 }

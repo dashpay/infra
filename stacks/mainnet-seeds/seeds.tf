@@ -9,10 +9,11 @@
 # There is no SSH: use SSM Session Manager.
 
 locals {
-  # The seeds whose address is on their host here. A new host gets its
-  # address only by being named here, after it has synced (README), so an
-  # apply cannot move an address to a host that is not ready.
-  serving = []
+  # Which instance has each seed's address: `seed-1 = "i-..."`. Written by
+  # hand once that instance has synced (README), so that no apply moves an
+  # address to a host that is not ready, a recreated one included. A seed
+  # that is not named here keeps its address where it is.
+  serving = {}
 
   # zone: where the seed has always been.
   # allocation: the address the name points at. It was there before this
@@ -205,6 +206,9 @@ resource "aws_instance" "seed" {
     # associate_public_ip_address: reads differently once the Elastic IP is
     # on the host, and a difference would replace it.
     ignore_changes = [ami, user_data, associate_public_ip_address]
+
+    # A host is replaced by building the new one beside it (README).
+    prevent_destroy = true
   }
 
   # The first boot downloads everything it needs.
@@ -227,14 +231,19 @@ resource "aws_eip" "seed" {
   }
 }
 
-# Moves the address from whichever host has it.
+# Takes the address from whichever host has it, in one step: the new
+# association is made before the old one is given up.
 resource "aws_eip_association" "seed" {
-  for_each = { for seed, spec in local.seeds : seed => spec if contains(local.serving, seed) }
+  for_each = local.serving
 
-  region              = each.value.region
+  region              = local.seeds[each.key].region
   allocation_id       = aws_eip.seed[each.key].id
-  instance_id         = aws_instance.seed[each.key].id
+  instance_id         = each.value
   allow_reassociation = true
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 data "aws_route53_zone" "networks" {
