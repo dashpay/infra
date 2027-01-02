@@ -5,11 +5,10 @@ locals {
   # private key is with whoever holds it.
   key_name = "dashdev.rsa"
 
-  # The release a new quorum server downloads at first boot. The running
-  # hosts are on 0.7.0, a CI build that was never published as a release and
-  # was copied onto them by hand, so this is the nearest thing a new host
-  # can fetch. It has not been run here.
-  quorum_server_version = "v0.8.0"
+  # The release a new quorum server downloads at first boot. The two serving
+  # hosts run the same one since 2027-01-02, put onto them by hand: they
+  # ignore user data, so changing this line does not upgrade them.
+  quorum_server_version = "v0.8.1"
 }
 
 # Canonical's current Ubuntu 22.04 image, for a host that is built new. The
