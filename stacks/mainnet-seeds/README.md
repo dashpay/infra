@@ -54,6 +54,9 @@ one seed at a time.
    cd /home/dashmate && sudo -u dashmate -H dashmate status
    ```
 
+   Then reboot the host once and see that all eight containers come back,
+   while nothing depends on it yet.
+
 3. Move one address, which takes it from the old host:
 
    ```sh
