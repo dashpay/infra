@@ -23,6 +23,7 @@ touching the others.
 | `stacks/console/` | The status console's host, roles, table and bucket, and the VPC it builds devnets in | `dash-infra/console.tfstate` |
 | `stacks/web/` | Static sites, `media.dash.org`, the OpenAI proxy behind dashpay.io | `dash-infra/web.tfstate` |
 | `stacks/network-services/` | Mainnet Insight, the DNS seeders and the Platform Explorer hosts | `dash-infra/network-services.tfstate` |
+| `stacks/mainnet-seeds/` | The mainnet seeds `seed-1` to `seed-3`, in three regions | `dash-infra/mainnet-seeds.tfstate` |
 | `stacks/storage/` | Host backups and the archive of the old `dashevo` account | `dash-infra/storage.tfstate` |
 
 `modules/` holds what more than one resource block would otherwise repeat.

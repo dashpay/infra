@@ -1,0 +1,93 @@
+#!/bin/bash
+# Sets up the dashmate full node of a mainnet seed and starts it. Run by
+# seed-setup.service until it has succeeded once; safe to run again.
+#
+# dashmate's own `setup` is an interactive wizard. This does what it does
+# for a full node, with `dashmate config set`.
+set -euo pipefail
+: "${SEED_NAME:?}" "${SEED_IP:?}"
+
+# The release a new host starts with. Later upgrades are done on the host.
+DASHMATE_VERSION=${DASHMATE_VERSION:-5.1.3}
+NET=mainnet
+HOME_DIR=/home/dashmate/.dashmate
+export DEBIAN_FRONTEND=noninteractive
+
+# Core takes memory in bursts, most of all while it syncs.
+if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
+  [ -f /swapfile ] || { fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile; }
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# Keep container logs from filling the disk.
+mkdir -p /etc/docker
+echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file": "5" } }' > /etc/docker/daemon.json
+apt-get -o DPkg::Lock::Timeout=600 update
+apt-get -o DPkg::Lock::Timeout=600 install -y openssl
+command -v docker >/dev/null || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
+
+# dashmate, from the release's package, checked against its SHA256SUMS.
+if ! dpkg -s dashmate >/dev/null 2>&1; then
+  dir=$(mktemp -d)
+  base="https://github.com/dashpay/platform/releases/download/v${DASHMATE_VERSION}"
+  deb="dashmate_${DASHMATE_VERSION}-1_$(dpkg --print-architecture).deb"
+  curl -fsSL --retry 5 -o "$dir/$deb" "$base/$deb"
+  curl -fsSL --retry 5 -o "$dir/SHA256SUMS" "$base/SHA256SUMS"
+  (cd "$dir" && grep -E "[ *]$deb\$" SHA256SUMS | sha256sum -c --strict -)
+  chmod 755 "$dir"
+  apt-get -o DPkg::Lock::Timeout=600 install -y "$dir/$deb"
+  rm -rf "$dir"
+fi
+
+id dashmate >/dev/null 2>&1 || useradd -m -s /bin/bash dashmate
+usermod -aG docker dashmate
+dm() { (cd /home/dashmate && sudo -u dashmate -H dashmate "$@"); }
+
+dm config default "$NET" >/dev/null
+# A full node, not a masternode. dashmate then makes the node's Tenderdash
+# key by itself.
+dm config set core.masternode.enable false >/dev/null
+dm config set core.tor.enabled false >/dev/null
+# The mainnet preset has Platform off.
+dm config set platform.enable true >/dev/null
+# The seed's own address from the start, also while the host still syncs on
+# another one: nothing has to be changed or restarted when it gets it.
+dm config set externalIp "$SEED_IP" >/dev/null
+dm config set platform.gateway.ssl.provider self-signed >/dev/null
+dm config set platform.gateway.ssl.enabled true >/dev/null
+
+# The gateway does not start without a certificate. This one is replaced by
+# seed-cert once the host has the seed's address. It has to be there before
+# the first start: Docker makes directories in place of missing files.
+ssl=$HOME_DIR/$NET/platform/gateway/ssl
+install -d -o dashmate -g dashmate "$ssl"
+if [ ! -s "$ssl/private.key" ] || [ ! -s "$ssl/bundle.crt" ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$ssl/private.key" -out "$ssl/bundle.crt" -subj "/CN=$SEED_NAME" \
+    -addext "subjectAltName=DNS:$SEED_NAME,IP:$SEED_IP" 2>/dev/null
+  chown dashmate:dashmate "$ssl/private.key" "$ssl/bundle.crt"
+  chmod 600 "$ssl/private.key"
+fi
+
+# Passwords of its own for Core's RPC, in place of the preset's. Written to
+# the file directly, so that none is ever on a command line.
+python3 - "$HOME_DIR/config.json" "$NET" <<'PY'
+import json, os, secrets, sys
+path, net = sys.argv[1:]
+config = json.load(open(path))
+for user in config['configs'][net]['core']['rpc']['users'].values():
+    if user['password'] == 'rpcpassword':
+        user['password'] = secrets.token_hex(24)
+st = os.stat(path)
+with open(path + '.tmp', 'w') as f:
+    json.dump(config, f, indent=2)
+os.chmod(path + '.tmp', 0o600)
+os.chown(path + '.tmp', st.st_uid, st.st_gid)
+os.replace(path + '.tmp', path)
+PY
+dm config render >/dev/null
+
+dm start
+install -d /var/lib/seed
+touch /var/lib/seed/done
