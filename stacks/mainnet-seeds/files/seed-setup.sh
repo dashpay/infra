@@ -29,15 +29,16 @@ grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fs
 mkdir -p /etc/docker
 echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file": "5" } }' > /etc/docker/daemon.json
 # A run that was cut off in the middle of an install is put right first.
-dpkg --configure -a || dpkg --remove --force-remove-reinstreq dashmate || true
+# `configure` alone passes over a package that is only half installed.
+installed() { [ "$(dpkg-query -W -f='${Status}' dashmate 2>/dev/null)" = 'install ok installed' ]; }
+installed || dpkg --remove --force-remove-reinstreq dashmate || true
+dpkg --configure -a || true
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y openssl
 docker compose version >/dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
 
 # dashmate, from the release's package, checked against its SHA256SUMS.
-installed() { [ "$(dpkg-query -W -f='${Status}' dashmate 2>/dev/null)" = 'install ok installed' ]; }
 if ! installed; then
-  dpkg --remove --force-remove-reinstreq dashmate >/dev/null 2>&1 || true
   dir=$(mktemp -d)
   base="https://github.com/dashpay/platform/releases/download/v${DASHMATE_VERSION}"
   deb="dashmate_${DASHMATE_VERSION}-1_$(dpkg --print-architecture).deb"
