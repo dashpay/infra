@@ -9,6 +9,11 @@
 # There is no SSH: use SSM Session Manager.
 
 locals {
+  # The seeds whose address is on their host here. A new host gets its
+  # address only by being named here, after it has synced (README), so an
+  # apply cannot move an address to a host that is not ready.
+  serving = []
+
   # zone: where the seed has always been.
   # allocation: the address the name points at. It was there before this
   # stack and outlives every host behind it.
@@ -222,10 +227,9 @@ resource "aws_eip" "seed" {
   }
 }
 
-# Moves the address from whichever host has it. For a new host this is the
-# last step, one seed at a time, after it has synced (README).
+# Moves the address from whichever host has it.
 resource "aws_eip_association" "seed" {
-  for_each = local.seeds
+  for_each = { for seed, spec in local.seeds : seed => spec if contains(local.serving, seed) }
 
   region              = each.value.region
   allocation_id       = aws_eip.seed[each.key].id

@@ -16,9 +16,9 @@ lego=/var/lib/seed/lego
 
 if [ -z "${SEED_SKIP_ADDRESS_CHECK:-}" ]; then
   token=$(curl -fsS -m 5 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
-  ip=$(curl -fsS -m 5 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+  ip=$(curl -fsS -m 5 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4)
   if [ "$ip" != "$SEED_IP" ]; then
-    echo "this host has ${ip:-no address}, not $SEED_IP: nothing to do"
+    echo "this host has $ip, not $SEED_IP: nothing to do"
     exit 0
   fi
 fi
@@ -38,7 +38,8 @@ if ! good "$ssl/bundle.crt" "$ssl/private.key"; then
   if ! good "$crt" "$key"; then
     install -d -m 700 "$lego"
     docker rm -f seed-cert >/dev/null 2>&1 || true
-    docker run --rm --name seed-cert -p 80:80 -v "$lego:/data" goacme/lego:v4.31.0 \
+    docker run --rm --name seed-cert -p 80:80 -v "$lego:/data" \
+      goacme/lego:v4.31.0@sha256:9b1cac84ffee7c9117cad9b18bf2a3e527a4eea0e439f852f56f63b351c8cb7b \
       --server "$ACME_SERVER" --accept-tos --path /data --key-type rsa2048 \
       --http --http.port :80 --disable-cn --domains "$SEED_NAME" --domains "$SEED_IP" \
       run --profile shortlived
@@ -51,11 +52,19 @@ fi
 
 # The gateway reads them when it starts: about three seconds. Compared with
 # what it serves, so that a restart that did not happen is made up for.
-served=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$SEED_NAME" 2>/dev/null | fingerprint || true)
-if [ "$served" != "$(fingerprint < "$ssl/bundle.crt")" ]; then
+served() {
+  echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$SEED_NAME" 2>/dev/null | fingerprint || true
+}
+want=$(fingerprint < "$ssl/bundle.crt")
+if [ "$(served)" != "$want" ]; then
   gateway=$(docker ps -aq --filter label=com.docker.compose.service=gateway)
   docker update --restart unless-stopped "$gateway" >/dev/null
   docker restart "$gateway" >/dev/null
   echo "gateway restarted"
+  for _ in $(seq 20); do
+    [ "$(served)" = "$want" ] && break
+    sleep 2
+  done
+  [ "$(served)" = "$want" ] || { echo "the gateway does not serve the certificate" >&2; exit 1; }
 fi
 echo "certificate until $(openssl x509 -in "$ssl/bundle.crt" -noout -enddate | cut -d= -f2)"

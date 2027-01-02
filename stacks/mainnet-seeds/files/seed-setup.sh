@@ -8,7 +8,9 @@ set -euo pipefail
 : "${SEED_NAME:?}" "${SEED_IP:?}"
 
 # The release a new host starts with. Later upgrades are done on the host.
+# The checksum is that of its ARM64 package; change the two together.
 DASHMATE_VERSION=${DASHMATE_VERSION:-5.1.3}
+DASHMATE_SHA256=${DASHMATE_SHA256:-fcd6451b37f26b593e126d039cc5991ff8eb0bcfd664cc831d9c60dc466c4aac}
 NET=mainnet
 HOME_DIR=/home/dashmate/.dashmate
 export DEBIAN_FRONTEND=noninteractive
@@ -25,9 +27,10 @@ if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
 fi
 grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
-# Keep container logs from filling the disk.
+# Keep container logs from filling the disk, and the node running while
+# Docker itself is updated.
 mkdir -p /etc/docker
-echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file": "5" } }' > /etc/docker/daemon.json
+echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file": "5" }, "live-restore": true }' > /etc/docker/daemon.json
 # A run that was cut off in the middle of an install is put right first.
 # `configure` alone passes over a package that is only half installed.
 installed() { [ "$(dpkg-query -W -f='${Status}' dashmate 2>/dev/null)" = 'install ok installed' ]; }
@@ -37,17 +40,17 @@ apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y openssl
 docker compose version >/dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
 
-# dashmate, from the release's package, checked against its SHA256SUMS.
+# dashmate, from the release's package. Its checksum is written down here,
+# because whoever could replace the package could replace the SHA256SUMS
+# beside it.
 if ! installed; then
   dir=$(mktemp -d)
-  base="https://github.com/dashpay/platform/releases/download/v${DASHMATE_VERSION}"
+  trap 'rm -rf "$dir"' EXIT
   deb="dashmate_${DASHMATE_VERSION}-1_$(dpkg --print-architecture).deb"
-  curl -fsSL --retry 5 -o "$dir/$deb" "$base/$deb"
-  curl -fsSL --retry 5 -o "$dir/SHA256SUMS" "$base/SHA256SUMS"
-  (cd "$dir" && grep -E "[ *]$deb\$" SHA256SUMS | sha256sum -c --strict -)
+  curl -fsSL --retry 5 -o "$dir/$deb" "https://github.com/dashpay/platform/releases/download/v${DASHMATE_VERSION}/$deb"
+  echo "$DASHMATE_SHA256  $dir/$deb" | sha256sum -c --strict -
   chmod 755 "$dir"
   apt-get -o DPkg::Lock::Timeout=600 install -y "$dir/$deb"
-  rm -rf "$dir"
 fi
 
 id dashmate >/dev/null 2>&1 || useradd -m -s /bin/bash dashmate
@@ -99,6 +102,9 @@ os.chown(path + '.tmp', st.st_uid, st.st_gid)
 os.replace(path + '.tmp', path)
 PY
 dm config render >/dev/null
+
+# seed-cert's image, now rather than while clients wait for the certificate.
+docker pull -q goacme/lego:v4.31.0@sha256:9b1cac84ffee7c9117cad9b18bf2a3e527a4eea0e439f852f56f63b351c8cb7b
 
 # dashmate does not start a node of which something runs already, which is
 # how a run that was cut off here leaves it. Stop it; the next run starts it.
