@@ -201,6 +201,9 @@ resource "aws_instance" "seed" {
     # on the host, and a difference would replace it.
     ignore_changes = [ami, user_data, associate_public_ip_address]
   }
+
+  # The first boot downloads everything it needs.
+  depends_on = [aws_vpc_security_group_egress_rule.seed]
 }
 
 # --- Addresses and names ---------------------------------------------------
