@@ -87,7 +87,9 @@ seed at a time:
    and both chains are at the tip. `--at <address>` asks a host that does not
    have the seed's address yet, without the certificate.
 
-**The way back:** write the old host's instance id into `serving` and apply.
+**The way back:** write the old host's instance id into `serving` and apply,
+with `-target='aws_eip_association.seed["seed-1"]'` while other seeds named
+there have not been moved yet.
 Never remove the entry, which would leave the address on no host, and never
 move an address by hand without writing the same instance here: the next
 apply would move it back.
