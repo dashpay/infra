@@ -23,12 +23,16 @@ fi
 # Keep container logs from filling the disk.
 mkdir -p /etc/docker
 echo '{ "log-driver": "json-file", "log-opts": { "max-size": "100m", "max-file": "5" } }' > /etc/docker/daemon.json
+# A run that was cut off in the middle of an install is put right first.
+dpkg --configure -a || dpkg --remove --force-remove-reinstreq dashmate || true
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y openssl
 command -v docker >/dev/null || apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2
 
 # dashmate, from the release's package, checked against its SHA256SUMS.
-if ! dpkg -s dashmate >/dev/null 2>&1; then
+installed() { [ "$(dpkg-query -W -f='${Status}' dashmate 2>/dev/null)" = 'install ok installed' ]; }
+if ! installed; then
+  dpkg --remove --force-remove-reinstreq dashmate >/dev/null 2>&1 || true
   dir=$(mktemp -d)
   base="https://github.com/dashpay/platform/releases/download/v${DASHMATE_VERSION}"
   deb="dashmate_${DASHMATE_VERSION}-1_$(dpkg --print-architecture).deb"
@@ -54,7 +58,9 @@ dm config set platform.enable true >/dev/null
 # The seed's own address from the start, also while the host still syncs on
 # another one: nothing has to be changed or restarted when it gets it.
 dm config set externalIp "$SEED_IP" >/dev/null
-dm config set platform.gateway.ssl.provider self-signed >/dev/null
+# `file`: dashmate leaves the certificate to seed-cert. With `self-signed`
+# its gateway also takes unencrypted connections on 443.
+dm config set platform.gateway.ssl.provider file >/dev/null
 dm config set platform.gateway.ssl.enabled true >/dev/null
 
 # The gateway does not start without a certificate. This one is replaced by
@@ -88,6 +94,8 @@ os.replace(path + '.tmp', path)
 PY
 dm config render >/dev/null
 
-dm start
+# dashmate does not start a node of which something runs already, which is
+# how a run that was cut off here leaves it. Stop it; the next run starts it.
+dm start || { dm stop --force; exit 1; }
 install -d /var/lib/seed
 touch /var/lib/seed/done

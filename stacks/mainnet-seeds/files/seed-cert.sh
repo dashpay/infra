@@ -23,26 +23,39 @@ if [ -z "${SEED_SKIP_ADDRESS_CHECK:-}" ]; then
   fi
 fi
 
-# Self-signed is what seed-setup made: its issuer is the name itself.
-if openssl x509 -in "$ssl/bundle.crt" -noout -checkend 259200 >/dev/null &&
-  ! openssl x509 -in "$ssl/bundle.crt" -noout -issuer | grep -qF "$SEED_NAME"; then
-  echo "certificate is good for three more days"
-  exit 0
-fi
-
-install -d -m 700 "$lego"
-docker run --rm --name seed-cert -p 80:80 -v "$lego:/data" goacme/lego:v4.31.0 \
-  --server "$ACME_SERVER" --accept-tos --path /data --key-type rsa2048 \
-  --http --http.port :80 --disable-cn --domains "$SEED_NAME" --domains "$SEED_IP" \
-  run --profile shortlived
+# Good: three more days (or $3 seconds), a key that belongs to it, and not the
+# self-signed one from seed-setup, whose issuer is the name itself.
+good() {
+  openssl x509 -in "$1" -noout -checkend "${3:-259200}" >/dev/null 2>&1 &&
+    ! openssl x509 -in "$1" -noout -issuer | grep -qF "$SEED_NAME" &&
+    [ "$(openssl x509 -in "$1" -noout -pubkey)" = "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]
+}
+fingerprint() { openssl x509 -noout -fingerprint -sha256 2>/dev/null || true; }
 
 crt="$lego/certificates/$SEED_NAME.crt" key="$lego/certificates/$SEED_NAME.key"
-openssl x509 -in "$crt" -noout -checkend 259200 >/dev/null
-[ "$(openssl x509 -in "$crt" -noout -pubkey)" = "$(openssl pkey -in "$key" -pubout)" ]
+if ! good "$ssl/bundle.crt" "$ssl/private.key"; then
+  # An order that was fetched but not installed is used, not repeated.
+  if ! good "$crt" "$key"; then
+    install -d -m 700 "$lego"
+    docker rm -f seed-cert >/dev/null 2>&1 || true
+    docker run --rm --name seed-cert -p 80:80 -v "$lego:/data" goacme/lego:v4.31.0 \
+      --server "$ACME_SERVER" --accept-tos --path /data --key-type rsa2048 \
+      --http --http.port :80 --disable-cn --domains "$SEED_NAME" --domains "$SEED_IP" \
+      run --profile shortlived
+    good "$crt" "$key" 3600
+  fi
+  # Written into the files that are there, which keep their owner and mode.
+  cat "$crt" > "$ssl/bundle.crt"
+  cat "$key" > "$ssl/private.key"
+fi
 
-# Written into the files that are there, which keep their owner and mode.
-cat "$crt" > "$ssl/bundle.crt"
-cat "$key" > "$ssl/private.key"
-# The gateway reads them when it starts: about three seconds.
-docker restart "$(docker ps -q --filter label=com.docker.compose.service=gateway)" >/dev/null
-echo "new certificate until $(openssl x509 -in "$crt" -noout -enddate | cut -d= -f2)"
+# The gateway reads them when it starts: about three seconds. Compared with
+# what it serves, so that a restart that did not happen is made up for.
+served=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$SEED_NAME" 2>/dev/null | fingerprint || true)
+if [ "$served" != "$(fingerprint < "$ssl/bundle.crt")" ]; then
+  gateway=$(docker ps -aq --filter label=com.docker.compose.service=gateway)
+  docker update --restart unless-stopped "$gateway" >/dev/null
+  docker restart "$gateway" >/dev/null
+  echo "gateway restarted"
+fi
+echo "certificate until $(openssl x509 -in "$ssl/bundle.crt" -noout -enddate | cut -d= -f2)"

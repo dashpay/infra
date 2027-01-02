@@ -30,6 +30,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 EnvironmentFile=/etc/seed.env
 ExecStart=/usr/local/sbin/seed-setup
+TimeoutStartSec=30min
 Restart=on-failure
 RestartSec=60
 
@@ -46,6 +47,7 @@ ConditionPathExists=/var/lib/seed/done
 Type=oneshot
 EnvironmentFile=/etc/seed.env
 ExecStart=/usr/local/sbin/seed-cert
+TimeoutStartSec=5min
 UNIT
 
 # Let's Encrypt allows five failed validations of a name an hour.
