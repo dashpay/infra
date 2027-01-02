@@ -9,6 +9,7 @@ Needs Python 3 and curl with HTTP/2.
 """
 import argparse
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -16,6 +17,8 @@ import urllib.request
 
 INSIGHT = 'https://insight.dash.org/insight-api/status?q=getInfo'
 EXPLORER = 'https://platform-explorer.pshenmic.dev/status'
+# As in README.md; the names must resolve to these.
+ADDRESSES = {'seed-1': '34.211.174.194', 'seed-2': '3.76.148.150', 'seed-3': '3.0.60.103'}
 
 
 def varint(raw, at):
@@ -51,10 +54,13 @@ def call(address, method, body=b'', extra=()):
         ['curl', '-sS', '--fail', '--http2', '-m', '20', '-D', '/dev/stderr', *extra, '--data-binary', '@-',
          '-H', 'content-type: application/grpc', '-H', 'te: trailers', f'https://{address}/org.dash.platform.dapi.v0.{method}'],
         input=b'\0' + len(body).to_bytes(4, 'big') + body, capture_output=True)
-    heads = done.stderr.decode(errors='replace')
-    if done.returncode or 'grpc-status: 0' not in heads.lower() or len(done.stdout) < 6:
+    heads, raw = done.stderr.decode(errors='replace'), done.stdout
+    states = re.findall(r'^grpc-status:\s*(\d+)\s*$', heads, re.M | re.I)
+    # One uncompressed message, as long as it says it is.
+    whole = len(raw) > 5 and raw[0] == 0 and int.from_bytes(raw[1:5], 'big') == len(raw) - 5
+    if done.returncode or not states or set(states) != {'0'} or not whole:
         sys.exit(f'{address} {method}: no good answer\n{heads.strip()[-300:]}\nNOT OK')
-    return fields(done.stdout[5:])
+    return fields(raw[5:])
 
 
 def get(url):
@@ -69,22 +75,27 @@ def main():
     options.add_argument('--at', metavar='ADDRESS')
     asked = options.parse_args()
     name = f'{asked.seed}.mainnet.networks.dash.org'
-    address, extra = (asked.at, ['-k']) if asked.at else (socket.gethostbyname(name), [])
+    address, extra = (asked.at, ['-k']) if asked.at else (ADDRESSES[asked.seed], [])
 
+    heights = []
     if not asked.at:
-        call(name, 'Core/getBestBlockHeight')
+        found = socket.gethostbyname(name)
+        if found != address:
+            sys.exit(f'{name} resolves to {found}, not to {address}\nNOT OK')
+        heights.append(call(name, 'Core/getBestBlockHeight').get(1, 0))
     core = call(address, 'Core/getBlockchainStatus', extra=extra)
     # GetStatusRequest{v0{}}; the answer's v0 has version (1) and chain (3), whose latest_block_height is 4.
     status = fields(call(address, 'Platform/getStatus', b'\x0a\x00', extra)[1])
     versions = fields(fields(status[1])[1])
-    height, platform = fields(core[5]).get(2, 0), fields(status.get(3, b'')).get(4, 0)
+    heights.append(fields(core[5]).get(2, 0))
+    platform = fields(status.get(3, b'')).get(4, 0)
     tip, platform_tip = get(INSIGHT)['info']['blocks'], get(EXPLORER)['tenderdash']['block']['height']
 
     print(f'{name} at {address}' + ('' if asked.at else ', certificate trusted for both'))
-    print(f'Core {fields(core[1])[3].decode()} {height}, tip {tip}')
+    print(f'Core {fields(core[1])[3].decode()} {min(heights)}, tip {tip}')
     print('Platform ' + ' '.join(f'{part} {versions.get(number, b"none").decode()}' for number, part in
                                  ((1, 'DAPI'), (2, 'Drive'), (3, 'Tenderdash'))) + f' {platform}, tip {platform_tip}')
-    good = abs(tip - height) <= 6 and abs(platform_tip - platform) <= 10
+    good = all(abs(tip - height) <= 6 for height in heights) and abs(platform_tip - platform) <= 10
     print('OK' if good else 'NOT OK: not at the tip')
     return 0 if good else 1
 

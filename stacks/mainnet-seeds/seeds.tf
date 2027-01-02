@@ -11,8 +11,9 @@
 locals {
   # Which instance has each seed's address: `seed-1 = "i-..."`. Written by
   # hand once that instance has synced (README), so that no apply moves an
-  # address to a host that is not ready, a recreated one included. A seed
-  # that is not named here keeps its address where it is.
+  # address to a host that is not ready, a recreated one included.
+  # Change an entry, never remove one: removing it takes the address off its
+  # host and leaves it on none.
   serving = {}
 
   # zone: where the seed has always been.
